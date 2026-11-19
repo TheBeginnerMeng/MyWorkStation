@@ -287,6 +287,14 @@
             task.flagship
               ? U.el('span', { class: 'badge', style: { background: U.alpha('#a78bfa', 0.16), color: '#a78bfa' }, text: '长线' })
               : null,
+            task.status === 'done' && !task.noTimeLog
+              ? U.el('span', {
+                  class: 'badge',
+                  style: { background: U.alpha('#34d399', 0.14), color: '#34d399' },
+                  title: '已完成任务的时间会自动出现在时间流水账里',
+                  text: '计入流水',
+                })
+              : null,
           ]),
         ]),
         U.el('div', { class: 'absolute right-2 top-2 flex flex-col items-end gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100' }, [

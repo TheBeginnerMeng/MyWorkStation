@@ -253,6 +253,147 @@
     return res.removed;
   }
 
+  /* ---------------- 任务 → 时间流水联动 ----------------
+     任务本身就带日期与起止时间：做完了，就等于这段时间花在了这件事上，
+     不应该让人再重复录一条流水。这里把「已完成的任务」自动落成一条流水，
+     并保证两边永远一致：
+
+       · 任务状态变为「已完成」 → 生成 / 更新它的自动流水
+       · 任务改期或改时间     → 流水跟着改
+       · 任务改为未完成       → 移除它的自动流水（未做完不该计入工时）
+       · 任务被删除           → 移除它的自动流水
+       · 流水里手动改过描述/分类 → 标记 manual，之后不再被任务覆盖
+       · 用户删掉自动流水     → 给任务打 noTimeLog，之后不再自动生成
+
+     同步是**增量**的：只在任务发生变化时跑，且只处理受影响的那几条任务。
+     绝不在启动时全量回溯 —— 那会让「今日工时」突然暴涨。
+     历史任务需要补齐时，由用户在流水账页面主动点「按已完成任务补齐」。 */
+
+  /** 任务的关键字段签名，用来判断哪些任务真的变了 */
+  function taskSig(t) {
+    return [
+      t.date, t.startTime, t.endTime, t.status,
+      t.title, t.project, t.note, t.noTimeLog ? 1 : 0,
+    ].join('|');
+  }
+
+  /** 推断自动流水的分类（复用时间流水模块的关键词规则） */
+  function inferLogCategory(task) {
+    var TL = global.OpsDesk.TimeLog;
+    var text = String(task.title || '') + ' ' + String(task.note || '');
+    if (TL && TL.inferCategory) return TL.inferCategory(text);
+    return 'dev';
+  }
+
+  /** 写入 / 更新 / 移除某个任务对应的自动流水 */
+  function upsertTaskTimeLog(task) {
+    var existing = null;
+    state.timeLogs.forEach(function (l) {
+      if (l.taskId === task.id) existing = l;
+    });
+
+    /* 未完成，或用户明确排除 → 不计入工时，移除 */
+    if (task.status !== 'done' || task.noTimeLog) {
+      if (existing) {
+        state.timeLogs = state.timeLogs.filter(function (l) {
+          return l.id !== existing.id;
+        });
+      }
+      return null;
+    }
+
+    if (!existing) {
+      if (!task.startTime || !task.endTime) return null;
+      var log = {
+        id: U.uid('tl'),
+        taskId: task.id,
+        date: task.date,
+        startTime: task.startTime,
+        endTime: task.endTime,
+        category: inferLogCategory(task),
+        desc: task.title,
+        project: task.project || null,
+        manual: false,
+        createdAt: Date.now(),
+      };
+      state.timeLogs.push(log);
+      return log;
+    }
+
+    /* 已有：时间永远跟任务一致（用户在流水里改时间会同步回任务那边） */
+    existing.date = task.date;
+    existing.startTime = task.startTime;
+    existing.endTime = task.endTime;
+    if (!existing.manual) {
+      existing.desc = task.title;
+      existing.category = inferLogCategory(task);
+      existing.project = task.project || null;
+    }
+    return existing;
+  }
+
+  /** 增量同步：只处理本次发生变化的任务，以及已被删除的任务 */
+  function syncTaskTimeLogs(before) {
+    if (!state) return 0;
+    var alive = {};
+    state.tasks.forEach(function (t) {
+      alive[t.id] = t;
+    });
+
+    /* 任务被删 → 它的自动流水一起删 */
+    state.timeLogs = state.timeLogs.filter(function (l) {
+      if (!l.taskId) return true;
+      return !!alive[l.taskId];
+    });
+
+    var n = 0;
+    state.tasks.forEach(function (t) {
+      /* 演示数据不参与自动流水：它自带一套流水，再自动生成会重复计时 */
+      if (t.demo === true) return;
+      if (before[t.id] === taskSig(t)) return; /* 没变化，不动 */
+      if (upsertTaskTimeLog(t)) n++;
+    });
+    return n;
+  }
+
+  /** 全量补齐：把「已完成但还没有自动流水」的历史任务补上（由用户主动触发） */
+  function backfillTaskTimeLogs() {
+    if (!state) return 0;
+    var n = 0;
+    /* 走 mutate 以便落盘；reason 不以 task: 开头，不会再触发一次增量同步 */
+    mutate(function (s) {
+      s.tasks.forEach(function (t) {
+        /* 演示数据自带一套流水，不参与自动流水 */
+        if (t.demo === true) return;
+        var has = false;
+        s.timeLogs.forEach(function (l) {
+          if (l.taskId === t.id) has = true;
+        });
+        if (has) return;
+        if (t.status !== 'done' || t.noTimeLog) return;
+        if (!t.startTime || !t.endTime) return;
+        if (upsertTaskTimeLog(t)) n++;
+      });
+    }, 'timelog:backfill');
+    return n;
+  }
+
+  /** 用户删掉自动流水 → 记下「这个任务不计入时间」，之后不再自动生成 */
+  function ignoreTaskTimeLog(taskId) {
+    if (!state || !taskId) return false;
+    var hit = false;
+    state.tasks.forEach(function (t) {
+      if (t.id === taskId) hit = true;
+    });
+    if (!hit) return false;
+    mutate(function (s) {
+      s.tasks.forEach(function (t) {
+        if (t.id === taskId) t.noTimeLog = true;
+      });
+    }, 'task:ignoretime');
+    return true;
+  }
+
   /* ---------------- 变更 ---------------- */
 
   /**
@@ -260,8 +401,17 @@
    */
   function mutate(fn, reason) {
     if (!state) return;
+    /* 任务类变更前后各取一次签名，用来增量同步时间流水 */
+    var before = null;
+    if (reason && reason.indexOf('task:') === 0) {
+      before = {};
+      state.tasks.forEach(function (t) {
+        before[t.id] = taskSig(t);
+      });
+    }
     fn(state);
     state.updatedAt = Date.now();
+    if (before) syncTaskTimeLogs(before);
     persistSoon();
     emit(reason || 'mutate');
   }
@@ -530,6 +680,9 @@
     appendDemo: appendDemo,
     purgeDemo: purgeDemo,
     demoStats: demoStats,
+    syncTaskTimeLogs: syncTaskTimeLogs,
+    backfillTaskTimeLogs: backfillTaskTimeLogs,
+    ignoreTaskTimeLog: ignoreTaskTimeLog,
     syncFileBackup: syncFileBackup,
     syncFileBackupSoon: syncFileBackupSoon,
     checkFileBackup: checkFileBackup,

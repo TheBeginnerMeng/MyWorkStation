@@ -421,7 +421,8 @@
           U.el('div', { class: 'flex flex-wrap gap-2' }, [
             U.el('button', {
               class: 'btn',
-              onclick: function () { global.OpsDesk.TimeLog.openEditor(null); },
+              // 从总览新建一律记在今天：否则会沿用「时间流水账」里翻到过的历史日期
+              onclick: function () { global.OpsDesk.TimeLog.openEditor(null, { date: U.today() }); },
             }, ['⏱ 记录时间']),
             U.el('button', {
               class: 'btn',

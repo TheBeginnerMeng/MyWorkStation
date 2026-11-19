@@ -10,6 +10,10 @@
   var UI = global.OpsDesk.UI;
 
   var viewDate = null;
+  /* 是否跟随「今天」。
+     true  —— 每次渲染都取当天，跨天后自动跟到新的一天；
+     false —— 用户手动翻到了别的日期，固定住不再漂移。 */
+  var followToday = true;
   var timerHandle = null;
   var timerStart = null;
 
@@ -54,11 +58,18 @@
 
   /* ---------------- 录入弹窗 ---------------- */
 
-  function openEditor(log) {
+  /**
+   * @param {Object} log    传入则为编辑
+   * @param {Object} opts   { date: 'YYYY-MM-DD' } 指定默认日期
+   *   默认日期口径：模块内新建用当前查看的日期；外部从总览等入口新建时
+   *   显式传 date（通常是今天），避免把记录落到几天前的历史日期上。
+   */
+  function openEditor(log, opts) {
+    opts = opts || {};
     var isEdit = !!log;
     var l = log
       ? U.clone(log)
-      : { date: viewDate || U.today(), startTime: U.nowTime(), endTime: '', desc: '', category: 'dev', project: null };
+      : { date: opts.date || viewDate || U.today(), startTime: U.nowTime(), endTime: '', desc: '', category: 'dev', project: null };
 
     var fDesc = U.el('input', {
       class: 'input',
@@ -153,9 +164,26 @@
         if (isEdit) {
           Store.mutate(function (s) {
             var t = s.timeLogs.filter(function (x) { return x.id === l.id; })[0];
-            if (t) Object.assign(t, payload);
+            if (!t) return;
+            Object.assign(t, payload);
+            /* 这条流水来自某个任务 → 记为「用户手动改过」，
+               之后任务再变也不会覆盖描述 / 分类 / 项目 */
+            if (t.taskId) t.manual = true;
+            /* 时间与任务双向一致：这里改了时间，任务那边也一起改 */
+            if (t.taskId) {
+              s.tasks.forEach(function (x) {
+                if (x.id !== t.taskId) return;
+                x.date = payload.date;
+                x.startTime = payload.startTime;
+                x.endTime = payload.endTime;
+                x.updatedAt = Date.now();
+              });
+            }
           }, 'timelog:update');
-          U.toast('流水记录已更新', 'success');
+          U.toast(
+            l.taskId ? '流水记录已更新（时间已同步到对应任务）' : '流水记录已更新',
+            'success'
+          );
         } else {
           Store.mutate(function (s) {
             s.timeLogs.push(
@@ -191,7 +219,8 @@
   /* ---------------- 渲染 ---------------- */
 
   function render(root) {
-    if (!viewDate) viewDate = U.today();
+    // 跟随今天时每次渲染都重取当天：跨天后回到本模块，日期自动跟到新的一天
+    if (followToday || !viewDate) viewDate = U.today();
     var cat = Store.categoryStats(viewDate);
     var logs = cat.logs.slice().sort(function (a, b) {
       return U.toMin(a.startTime) - U.toMin(b.startTime);
@@ -204,6 +233,7 @@
         class: 'btn btn-icon',
         onclick: function () {
           viewDate = U.ymd(U.addDays(U.parseYmd(viewDate), -1));
+          followToday = false;
           global.OpsDesk.App.render();
         },
       }, ['‹'])
@@ -214,6 +244,7 @@
     });
     viewPicker.addEventListener('change', function () {
       viewDate = viewPicker.value;
+      followToday = false;
       global.OpsDesk.App.render();
     });
     head.appendChild(viewPicker.el);
@@ -229,8 +260,27 @@
     head.appendChild(
       U.el('button', {
         class: 'chip ' + (viewDate === U.today() ? 'chip-active' : ''),
-        onclick: function () { viewDate = U.today(); global.OpsDesk.App.render(); },
+        onclick: function () {
+          viewDate = U.today();
+          followToday = true;
+          global.OpsDesk.App.render();
+        },
       }, ['今天'])
+    );
+    head.appendChild(
+      U.el('button', {
+        class: 'chip',
+        title: '把「已完成」但还没有对应流水的任务补成时间流水',
+        onclick: function () {
+          var n = Store.backfillTaskTimeLogs();
+          if (n > 0) {
+            global.OpsDesk.App.render();
+            U.toast('已按 ' + n + ' 个已完成任务补齐时间流水', 'success', 4000);
+          } else {
+            U.toast('没有需要补齐的任务', 'info');
+          }
+        },
+      }, ['⟳ 按已完成任务补齐'])
     );
     head.appendChild(U.el('div', { class: 'flex-1' }));
 
@@ -366,6 +416,13 @@
             U.el('div', { class: 'mt-0.5 flex items-center gap-2 truncate text-[10.5px] text-mute' }, [
               U.el('span', { class: 'shrink-0', text: c.label }),
               l.project ? U.el('span', { class: 'truncate', text: '· ' + Store.projectName(l.project) }) : null,
+              l.taskId
+                ? U.el('span', {
+                    class: 'shrink-0 rounded border border-brand/40 px-1 text-[9.5px] leading-[14px] text-brand',
+                    title: '这条流水由已完成的任务自动生成，时间与任务保持一致',
+                    text: '来自任务',
+                  })
+                : null,
             ]),
           ]),
           U.el('div', { class: 'num w-[46px] shrink-0 text-right text-[11.5px] font-semibold text-dim', text: U.fmtDur(mins) }),
@@ -379,10 +436,18 @@
               class: 'btn btn-ghost btn-icon h-7 w-7 text-[11px]',
               title: '删除',
               onclick: function () {
+                var fromTask = !!l.taskId;
                 Store.mutate(function (s) {
                   s.timeLogs = s.timeLogs.filter(function (x) { return x.id !== l.id; });
                 }, 'timelog:delete');
-                U.toast('记录已删除', 'success');
+                if (fromTask) {
+                  /* 这条是任务自动生成的：删掉它就等于「这个任务不计入时间」，
+                     之后任务再被编辑也不会自动生成回来 */
+                  Store.ignoreTaskTimeLog(l.taskId);
+                  U.toast('已删除，该任务不再计入时间分配', 'success');
+                } else {
+                  U.toast('记录已删除', 'success');
+                }
               },
             }, ['🗑']),
           ]),
@@ -414,10 +479,18 @@
     inferCategory: inferCategory,
     durationOf: durationOf,
     get viewDate() { return viewDate; },
-    /** 设置当前查看日期（供外部跳转/深链接使用） */
+    /** 是否处于「跟随今天」状态 */
+    get followToday() { return followToday; },
+    /** 设置当前查看日期（供外部跳转/深链接使用）：显式指定即锁定该日期 */
     setViewDate: function (d) {
       if (!d) return;
       viewDate = d;
+      followToday = false;
+    },
+    /** 回到「跟随今天」 */
+    resetToToday: function () {
+      viewDate = U.today();
+      followToday = true;
     },
   };
 })(window);

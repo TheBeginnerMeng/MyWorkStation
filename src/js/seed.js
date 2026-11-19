@@ -589,6 +589,8 @@
         note: t.note || '',
         flagship: !!t.flagship,
         demo: !!t.demo,
+        /* 用户手动排除该任务的时间计入（删掉了它对应的自动流水） */
+        noTimeLog: !!t.noTimeLog,
         createdAt: t.createdAt || Date.now(),
         updatedAt: t.updatedAt || Date.now(),
       });
@@ -630,6 +632,10 @@
         category: catKeys[l.category] ? l.category : 'dev',
         desc: l.desc || '',
         project: l.project ? resolveProject(l.project) : null,
+        /* 由任务自动生成的时间流水：taskId 指向来源任务 */
+        taskId: l.taskId || null,
+        /* 用户手动改过这条流水的描述 / 分类 / 项目，不再被任务覆盖 */
+        manual: !!l.manual,
         demo: !!l.demo,
         createdAt: l.createdAt || Date.now(),
       });

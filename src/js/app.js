@@ -533,7 +533,7 @@
           break;
         case 't':
           e.preventDefault();
-          global.OpsDesk.TimeLog.openEditor(null);
+          global.OpsDesk.TimeLog.openEditor(null, { date: U.today() });
           break;
         case 'v':
           e.preventDefault();
@@ -621,7 +621,7 @@
     // 顶部快捷新建
     U.$('#top-new-task').addEventListener('click', function () { global.OpsDesk.Tasks.openEditor(null); });
     U.$('#top-new-incident').addEventListener('click', function () { global.OpsDesk.Incidents.openEditor(null); });
-    U.$('#top-new-log').addEventListener('click', function () { global.OpsDesk.TimeLog.openEditor(null); });
+    U.$('#top-new-log').addEventListener('click', function () { global.OpsDesk.TimeLog.openEditor(null, { date: U.today() }); });
     var topNewRelease = U.$('#top-new-release');
     if (topNewRelease) {
       topNewRelease.addEventListener('click', function () { global.OpsDesk.Releases.openEditor(null); });
