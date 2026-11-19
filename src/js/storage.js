@@ -16,6 +16,7 @@
   var IDB_STORE = 'kv';
   var IDB_KEY = 'state';
   var FILE_API = '/__opsdesk/backup';
+  var FILE_LIST_API = '/__opsdesk/backups';
 
   /* ---------------- IndexedDB helpers ---------------- */
 
@@ -432,6 +433,74 @@
         })
         .catch(function () {
           return null;
+        });
+    },
+
+    /** 按文件名读取一份备份（用于恢复列表里的任意一份） */
+    loadNamed: function (name) {
+      if (!FileBackup.supported) return Promise.resolve(null);
+      return fetch(FILE_API + '/' + encodeURIComponent(name), { cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok) return null;
+          return r.json();
+        })
+        .then(function (res) {
+          if (!res || !res.ok || typeof res.content !== 'string') return null;
+          var parsed;
+          try {
+            parsed = JSON.parse(res.content);
+          } catch (e) {
+            return null;
+          }
+          var state = parsed && parsed.state && typeof parsed.state === 'object' ? parsed.state : parsed;
+          if (!state || typeof state !== 'object') return null;
+          return { name: res.file || name, state: state, mtime: res.mtime || 0, bytes: (res.content || '').length };
+        })
+        .catch(function () {
+          return null;
+        });
+    },
+
+    /** 列出程序目录里的所有备份文件（按时间倒序） */
+    list: function () {
+      if (!FileBackup.supported) return Promise.resolve([]);
+      return fetch(FILE_LIST_API, { cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok) return [];
+          return r.json();
+        })
+        .then(function (res) {
+          return res && res.ok && Array.isArray(res.files) ? res.files : [];
+        })
+        .catch(function () {
+          return [];
+        });
+    },
+
+    /**
+     * 写一份带名快照到程序目录（不覆盖主备份）。
+     * 用途：导入前先把「当前数据」留一份，导入错了还能从快照找回。
+     * @param state  要保存的状态
+     * @param tag    标签，如 'preimport' / 'manual'
+     * @returns {Promise<{ok: boolean, name?: string}>}
+     */
+    saveSnapshot: function (state, tag) {
+      if (!FileBackup.supported) return Promise.resolve({ ok: false, unsupported: true });
+      var stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      var safeTag = String(tag || 'snapshot').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'snapshot';
+      var name = 'opsdesk-snapshot-' + safeTag + '-' + stamp + '.json';
+      var body = Storage.exportJSON(state);
+      return fetch(FILE_API + '/' + name, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: body,
+        keepalive: true,
+      })
+        .then(function (r) {
+          return r.ok ? { ok: true, name: name } : { ok: false };
+        })
+        .catch(function () {
+          return { ok: false };
         });
     },
 

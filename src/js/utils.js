@@ -258,7 +258,13 @@
 
   /* ---------------- Toast ---------------- */
 
-  U.toast = function (msg, type, ms) {
+  /**
+   * @param msg    文本
+   * @param type   error | warn | success | info
+   * @param ms     停留时长（毫秒）
+   * @param action 可选动作按钮 { label, onClick }（如导入后的「撤销」）
+   */
+  U.toast = function (msg, type, ms, action) {
     var host = document.getElementById('toast-host');
     if (!host) return;
     var tone =
@@ -267,12 +273,28 @@
       : type === 'success' ? 'border-ok/60 text-ok'
       : 'border-brand/60 text-brand';
 
-    var t = U.el('div', {
-      class: 'pointer-events-auto flex items-center gap-2 rounded-lg border glass-line px-3 py-2 text-[12px] shadow-lift backdrop-blur-xl animate-pop-in ' + tone,
-    }, [
+    var kids = [
       U.el('span', { class: 'h-1.5 w-1.5 rounded-full bg-current' }),
       U.el('span', { class: 'text-ink', text: msg }),
-    ]);
+    ];
+
+    if (action && action.label) {
+      kids.push(
+        U.el('button', {
+          class: 'ml-1 shrink-0 rounded border border-line/70 px-1.5 py-0.5 text-[11px] text-dim hover:text-ink',
+          text: action.label,
+          onclick: function (e) {
+            e.stopPropagation();
+            action.onClick && action.onClick();
+          },
+        })
+      );
+    }
+
+    var t = U.el('div', {
+      class: 'pointer-events-auto flex items-center gap-2 rounded-lg border glass-line px-3 py-2 text-[12px] shadow-lift backdrop-blur-xl animate-pop-in ' + tone,
+    }, kids);
+
     host.appendChild(t);
     setTimeout(function () {
       t.style.transition = 'opacity .25s, transform .25s';

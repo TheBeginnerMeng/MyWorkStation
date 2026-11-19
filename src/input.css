@@ -147,6 +147,9 @@
   .btn-lg {
     @apply px-4 py-2.5 text-[13px];
   }
+  .btn-sm {
+    @apply px-2.5 py-1 text-[11px];
+  }
 
   /* ---------- Form controls ---------- */
   .label {

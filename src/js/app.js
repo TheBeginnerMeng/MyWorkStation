@@ -171,40 +171,284 @@
     U.toast('数据已导出为 JSON 备份', 'success');
   }
 
+  /**
+   * 导入数据。
+   *
+   * 导入有两种语义，二选一，并且必须先把差异摆到用户面前：
+   *   覆盖导入 —— 用文件完全替换当前数据（文件旧 → 当前新数据会被抹掉）
+   *   合并导入 —— 当前数据一条不删，文件里独有的记录补进来
+   *
+   * 无论选哪种，导入前都会自动留两层后路：
+   *   1) 内存快照写进 localStorage 撤销槽 → 导入后一键「撤销」
+   *   2) 目录快照文件 opsdesk-snapshot-preimport-*.json → 跟着程序文件夹走
+   */
   function importData() {
-    var input = U.el('input', { type: 'file', accept: 'application/json,.json' });
+    /* 用「视觉隐藏」而不是 display:none：
+       游离元素或 display:none 的 input 在部分浏览器 / Electron 环境下
+       click() 不会打开文件选择器，用户会表现为「点了导入备份没反应」。 */
+    var input = U.el('input', {
+      type: 'file',
+      accept: 'application/json,.json',
+      'aria-label': '选择要导入的备份文件',
+      class: 'absolute left-0 top-0 h-px w-px opacity-0',
+    });
+    document.body.appendChild(input);
     input.addEventListener('change', function () {
       var file = input.files && input.files[0];
-      if (!file) return;
+      if (!file) {
+        if (input.parentNode) input.parentNode.removeChild(input);
+        return;
+      }
       var reader = new FileReader();
       reader.onload = function () {
         try {
           var parsed = global.OpsDesk.Storage.importJSON(String(reader.result));
-          var normalized = global.OpsDesk.Seed.normalize(parsed);
-          UI.confirm(
-            '导入数据',
-            '导入将覆盖当前全部本地数据（任务 ' + (parsed.tasks || []).length + ' 条 / 故障 ' + (parsed.incidents || []).length + ' 条 / 版本 ' + (parsed.releases || []).length + ' 个 / 取数单 ' + (parsed.queries || []).length + ' 单）。是否继续？',
-            function () {
-              Store.mutate(function () {
-                // 整体替换
-                Object.keys(Store.state).forEach(function (k) {
-                  delete Store.state[k];
-                });
-                Object.assign(Store.state, normalized);
-              }, 'import');
-              applyTheme(Store.state.settings.theme);
-              render();
-              U.toast('数据导入成功', 'success');
-            },
-            true
-          );
+          var incoming = global.OpsDesk.Seed.normalize(parsed);
+          showImportDialog(incoming);
         } catch (err) {
-          U.toast('导入失败：' + err.message, 'error');
+          U.toast('导入失败：' + err.message, 'error', 5000);
         }
+        if (input.parentNode) input.parentNode.removeChild(input);
+      };
+      reader.onerror = function () {
+        U.toast('读取文件失败', 'error');
+        if (input.parentNode) input.parentNode.removeChild(input);
       };
       reader.readAsText(file);
     });
     input.click();
+  }
+
+  /** 导入前的差异表：当前 → 文件 */
+  function buildDiffTable(diff) {
+    return U.el('div', { class: 'mt-1' },
+      diff.map(function (d) {
+        var tone = d.delta > 0 ? 'var(--c-ok)' : d.delta < 0 ? 'var(--c-danger)' : 'var(--c-mute)';
+        var deltaTxt = d.delta === 0 ? '' : '（' + (d.delta > 0 ? '+' : '') + d.delta + '）';
+        return U.el('div', {
+          class: 'flex items-center justify-between border-b border-line/40 py-1 last:border-b-0',
+        }, [
+          U.el('span', { class: 'text-[12px]', text: d.label }),
+          U.el('span', {
+            class: 'num text-[12px] font-semibold',
+            style: { color: tone },
+            text: d.current + ' → ' + d.incoming + deltaTxt,
+          }),
+        ]);
+      })
+    );
+  }
+
+  /** 弹出导入确认框 */
+  function showImportDialog(incoming) {
+    var diff = global.OpsDesk.Seed.diffStates(Store.state, incoming);
+    var shrink = diff.filter(function (d) { return d.delta < 0; });
+
+    var body = U.el('div', {}, [
+      U.el('div', { class: 'text-[12px] text-mute', text: '导入后各集合记录数（当前 → 文件）：' }),
+      buildDiffTable(diff),
+    ]);
+
+    if (shrink.length) {
+      body.appendChild(
+        U.el('div', {
+          class: 'mt-3 rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-[12px] leading-relaxed text-danger',
+          text: '覆盖导入会减少 ' + shrink.map(function (d) {
+            return d.label + ' ' + Math.abs(d.delta) + ' 条';
+          }).join('、') + '。若文件是旧备份，请改用「合并导入」。',
+        })
+      );
+    } else {
+      body.appendChild(
+        U.el('div', {
+          class: 'mt-3 rounded-lg border border-line/60 bg-raised/40 px-3 py-2 text-[12px] leading-relaxed text-dim',
+          text: '导入前会自动保存一份快照，导入后可一键撤销。',
+        })
+      );
+    }
+
+    UI.confirm(
+      '导入数据',
+      body,
+      function () { applyImport(incoming, 'replace'); },
+      true,
+      '覆盖导入',
+      {
+        label: '合并导入',
+        className: 'btn-primary',
+        onClick: function () { applyImport(incoming, 'merge'); },
+      }
+    );
+  }
+
+  /** 执行导入（覆盖或合并） */
+  function applyImport(incoming, mode) {
+    var isMerge = mode === 'merge';
+    /* 导入前留后路：撤销槽（localStorage）+ 目录快照文件 */
+    var before = U.clone(Store.state);
+    var undoOk = Store.snapshotForUndo(isMerge ? 'merge' : 'import');
+
+    var FB = global.OpsDesk.FileBackup;
+    if (FB && FB.supported) {
+      FB.saveSnapshot(before, isMerge ? 'premerge' : 'preimport');
+    }
+
+    if (isMerge) {
+      Store.mergeWith(incoming);
+    } else {
+      Store.replaceWith(incoming);
+    }
+
+    applyTheme(Store.state.settings.theme);
+    render();
+
+    var diff = global.OpsDesk.Seed.diffStates(before, Store.state);
+    var summary = diff.map(function (d) { return d.label + ' ' + d.incoming; }).join(' · ');
+    U.toast(
+      (isMerge ? '合并导入成功' : '覆盖导入成功') + '：' + summary,
+      'success',
+      9000,
+      undoOk
+        ? {
+            label: '撤销',
+            onClick: function () { undoImport(); },
+          }
+        : null
+    );
+  }
+
+  /** 撤销上一次导入 */
+  function undoImport() {
+    var restored = Store.undoImport();
+    if (!restored) {
+      U.toast('没有可撤销的导入', 'warn');
+      return;
+    }
+    applyTheme(Store.state.settings.theme);
+    render();
+    U.toast('已撤销本次导入，数据已还原', 'success');
+  }
+
+  /* ---------------- 目录备份：列表 / 预览 / 恢复 ----------------
+     数据丢了以后，这里就是自救入口：程序目录里可能还留着
+     opsdesk-data.prev.json（上一份）和 opsdesk-snapshot-*.json（导入前快照）。 */
+
+  function fmtBackupTime(mtime) {
+    if (!mtime) return '时间未知';
+    try {
+      var d = new Date(mtime * 1000);
+      return d.getFullYear() + '-' + U.pad(d.getMonth() + 1) + '-' + U.pad(d.getDate()) +
+        ' ' + U.pad(d.getHours()) + ':' + U.pad(d.getMinutes()) + ':' + U.pad(d.getSeconds());
+    } catch (e) {
+      return '时间未知';
+    }
+  }
+
+  /** 打开目录备份列表 */
+  function openBackupList() {
+    var FB = global.OpsDesk.FileBackup;
+    if (!FB || !FB.supported) {
+      U.toast('当前未通过本地服务打开，无法使用目录备份（请用启动脚本启动）', 'warn', 5000);
+      return;
+    }
+    var body = U.el('div', { class: 'text-[12px]' });
+    body.appendChild(U.el('p', { class: 'text-mute', text: '正在读取程序目录里的备份…' }));
+    var m = UI.modal({
+      title: '目录备份与恢复',
+      subtitle: '程序目录里的每一份备份都可以取回',
+      width: 'max-w-lg',
+      body: body,
+      footer: [
+        U.el('button', { class: 'btn btn-lg', text: '关闭', onclick: function () { m.close(); } }),
+      ],
+    });
+
+    FB.list().then(function (files) {
+      body.innerHTML = '';
+      if (!files.length) {
+        body.appendChild(U.el('p', {
+          class: 'text-mute',
+          text: '程序目录里还没有备份文件。首次保存数据后会自动生成 opsdesk-data.json。',
+        }));
+        return;
+      }
+      files.forEach(function (f) {
+        body.appendChild(
+          U.el('div', {
+            class: 'flex items-center justify-between gap-3 rounded-lg border border-line/60 bg-raised/40 px-3 py-2',
+          }, [
+            U.el('div', { class: 'min-w-0 flex-1' }, [
+              U.el('div', { class: 'truncate text-ink', text: f.name }),
+              U.el('div', {
+                class: 'num text-[10.5px] text-mute',
+                text: fmtBackupTime(f.mtime) + ' · ' + Math.max(1, Math.round(f.bytes / 1024)) + ' KB',
+              }),
+            ]),
+            U.el('button', {
+              class: 'btn btn-sm',
+              text: '预览',
+              onclick: function () { previewBackup(f.name); },
+            }),
+            U.el('button', {
+              class: 'btn btn-sm btn-primary',
+              text: '恢复',
+              onclick: function () { restoreBackup(f.name); },
+            }),
+          ])
+        );
+      });
+    });
+  }
+
+  /** 预览某份备份里各集合的记录数 */
+  function previewBackup(name) {
+    var FB = global.OpsDesk.FileBackup;
+    FB.loadNamed(name).then(function (res) {
+      if (!res) {
+        U.toast('读取备份失败：' + name, 'error');
+        return;
+      }
+      var normalized = global.OpsDesk.Seed.normalize(res.state);
+      var diff = global.OpsDesk.Seed.diffStates(Store.state, normalized);
+      var body = U.el('div', {}, [
+        U.el('div', { class: 'text-[12px] text-mute', text: '这份备份里的记录数（当前 → 备份）：' }),
+        buildDiffTable(diff),
+      ]);
+      UI.confirm(
+        '备份预览 · ' + name,
+        body,
+        function () { restoreBackup(name); },
+        true,
+        '用这份恢复',
+        {
+          label: '只看看',
+          className: 'btn-ghost',
+          onClick: function () { /* 关闭 */ },
+        }
+      );
+    });
+  }
+
+  /** 用指定备份恢复当前数据（恢复前也留一份快照） */
+  function restoreBackup(name) {
+    var FB = global.OpsDesk.FileBackup;
+    FB.loadNamed(name).then(function (res) {
+      if (!res) {
+        U.toast('读取备份失败：' + name, 'error');
+        return;
+      }
+      var normalized = global.OpsDesk.Seed.normalize(res.state);
+      var before = U.clone(Store.state);
+      Store.snapshotForUndo('restore');
+      if (FB.supported) FB.saveSnapshot(before, 'prerestore');
+      Store.replaceWith(normalized);
+      applyTheme(Store.state.settings.theme);
+      render();
+      U.toast('已从 ' + name + ' 恢复', 'success', 8000, {
+        label: '撤销',
+        onClick: function () { undoImport(); },
+      });
+    });
   }
 
   /**
@@ -389,38 +633,25 @@
         }),
         U.el('button', {
           class: 'btn btn-lg',
-          text: '检查目录备份',
-          onclick: function () {
-            Store.checkFileBackup().then(function (fb) {
-              if (!fb || !fb.available) {
-                U.toast(fb && fb.supported === false
-                  ? '当前未通过本地服务打开，无法使用目录备份'
-                  : '程序目录里还没有备份文件（首次保存后会自动生成）', 'warn', 4000);
-                return;
-              }
-              UI.confirm(
-                '目录备份文件',
-                '程序目录里有一份备份：' + (fb.realRecords != null ? fb.realRecords : fb.records) + ' 条真实记录' +
-                (fb.newerThanBrowser ? '，且比当前浏览器里的数据更新。' : '。') +
-                '是否用它覆盖当前数据？',
-                function () {
-                  Store.restoreFromFileBackup(fb.state);
-                  applyTheme(Store.state.settings.theme || 'dark');
-                  render();
-                  U.toast('已从目录备份恢复', 'success');
-                },
-                true,
-                '恢复并覆盖'
-              );
-            });
-          },
+          text: '目录备份与恢复',
+          onclick: function () { openBackupList(); },
         }),
+        Store.canUndoImport()
+          ? U.el('button', {
+              class: 'btn btn-lg',
+              text: '撤销上次导入',
+              onclick: function () {
+                m.close();
+                undoImport();
+              },
+            })
+          : null,
         U.el('button', {
           class: 'btn btn-primary btn-lg',
           text: '知道了',
           onclick: function () { m.close(); },
         }),
-      ],
+      ].filter(Boolean),
     });
   }
 
@@ -755,6 +986,12 @@
     toggleTheme: toggleTheme,
     exportData: exportData,
     importData: importData,
+    applyImport: applyImport,
+    showImportDialog: showImportDialog,
+    undoImport: undoImport,
+    openBackupList: openBackupList,
+    previewBackup: previewBackup,
+    restoreBackup: restoreBackup,
     loadDemo: loadDemo,
     purgeDemo: purgeDemo,
     openDiagnostics: openDiagnostics,

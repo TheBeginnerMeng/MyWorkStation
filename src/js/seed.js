@@ -930,6 +930,95 @@
     };
   }
 
+  /* ---------------- 导入：差异预览 / 合并策略 ----------------
+     导入有两种语义，绝不能只有一种：
+       覆盖 —— 用文件完全替换当前数据（旧备份覆盖新数据就是这么丢的）
+       合并 —— 保留当前数据，把文件里独有的记录补进来
+     差异预览让用户在点确认之前，就看清这次导入到底会多多少、少多少。 */
+
+  var DIFF_KINDS = [
+    { key: 'projects', label: '项目' },
+    { key: 'tasks', label: '任务' },
+    { key: 'incidents', label: '故障' },
+    { key: 'timeLogs', label: '流水' },
+    { key: 'releases', label: '投产版本' },
+    { key: 'queries', label: '取数单' },
+  ];
+
+  /**
+   * 逐集合对比「当前」与「文件」
+   * @returns {Array<{key,label,current,incoming,delta}>} delta 为正表示导入后增加
+   */
+  function diffStates(current, incoming) {
+    var cur = current && typeof current === 'object' ? current : {};
+    var inc = incoming && typeof incoming === 'object' ? incoming : {};
+    return DIFF_KINDS.map(function (k) {
+      var a = Array.isArray(cur[k.key]) ? cur[k.key].length : 0;
+      var b = Array.isArray(inc[k.key]) ? inc[k.key].length : 0;
+      return { key: k.key, label: k.label, current: a, incoming: b, delta: b - a };
+    });
+  }
+
+  /**
+   * 集合合并：按 id 去重，同 id 保留「更新时间更晚」的那一条
+   */
+  function mergeList(current, incoming) {
+    var cur = Array.isArray(current) ? current : [];
+    var inc = Array.isArray(incoming) ? incoming : [];
+    var byId = {};
+    var out = [];
+
+    cur.forEach(function (r) {
+      if (!r) return;
+      if (r.id == null) { out.push(r); return; }
+      if (byId[r.id]) return;
+      byId[r.id] = r;
+      out.push(r);
+    });
+
+    inc.forEach(function (r) {
+      if (!r) return;
+      if (r.id == null) { out.push(r); return; }
+      var exist = byId[r.id];
+      if (!exist) {
+        byId[r.id] = r;
+        out.push(r);
+        return;
+      }
+      var a = Number(exist.updatedAt || exist.createdAt || 0);
+      var b = Number(r.updatedAt || r.createdAt || 0);
+      if (b > a) {
+        var idx = out.indexOf(exist);
+        if (idx >= 0) out[idx] = r;
+        byId[r.id] = r;
+      }
+    });
+
+    return out;
+  }
+
+  /**
+   * 合并导入：当前数据一条不删，文件里独有的记录补进来；
+   * 同一条记录两边都有时，保留更新时间更晚的那份。
+   */
+  function mergeState(current, incoming) {
+    var base = normalize(current);
+    var add = normalize(incoming);
+    return {
+      schemaVersion: 1,
+      createdAt: base.createdAt || Date.now(),
+      updatedAt: Date.now(),
+      /* 主题 / 当前视图属于个人偏好，合并时保留当前的 */
+      settings: Object.assign({}, base.settings),
+      projects: mergeList(base.projects, add.projects),
+      tasks: mergeList(base.tasks, add.tasks),
+      incidents: mergeList(base.incidents, add.incidents),
+      timeLogs: mergeList(base.timeLogs, add.timeLogs),
+      releases: mergeList(base.releases, add.releases),
+      queries: mergeList(base.queries, add.queries),
+    };
+  }
+
   global.OpsDesk = global.OpsDesk || {};
   global.OpsDesk.DICT = DICT;
   global.OpsDesk.Seed = {
@@ -940,6 +1029,10 @@
     demoCounts: demoCounts,
     isDemoRecord: isDemoRecord,
     isDemoProject: isDemoProject,
+    mergeState: mergeState,
+    mergeList: mergeList,
+    diffStates: diffStates,
+    DIFF_KINDS: DIFF_KINDS,
     PROJECTS: PROJECTS,
   };
 })(window);

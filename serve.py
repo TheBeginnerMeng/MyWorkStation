@@ -20,8 +20,24 @@ import threading
 import time
 
 BACKUP_NAME = "opsdesk-data.json"
+# 主备份的上一份副本：写入新备份前先把旧文件轮转过来，
+# 这样即使新写入的内容是错的（例如误导入了一份旧备份），
+# 目录里至少还留着「上一秒」的那份完整数据可以回滚。
+BACKUP_PREV_NAME = "opsdesk-data.prev.json"
 BACKUP_PATH = "/__opsdesk/backup"
+BACKUP_LIST_PATH = "/__opsdesk/backups"
 BACKUP_LOCK = threading.Lock()
+# 允许出现在备份文件名里的字符（禁止路径分隔符与隐藏文件，防止目录穿越）
+BACKUP_NAME_OK = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+# 精简版国产系统（麒麟 / openEuler 等）有时没设 LANG，
+# 此时 Python 的标准输出编码会退化成 ASCII，print 中文会抛
+# UnicodeEncodeError —— 服务刚启动就崩。这里强制改成 UTF-8。
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError, OSError):
+        pass
 
 
 def _is_local_client(address):
@@ -40,6 +56,45 @@ def _atomic_write(path, content):
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
+
+
+def _base_dir():
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _safe_backup_name(name):
+    """校验备份文件名：只允许安全字符，且不允许以点开头。"""
+    if not name or len(name) > 128:
+        return None
+    if name.startswith("."):
+        return None
+    for ch in name:
+        if ch not in BACKUP_NAME_OK:
+            return None
+    return name
+
+
+def _parse_backup_path(path):
+    """解析备份请求路径。
+
+    返回 (kind, name)：
+      kind='main'   -> /__opsdesk/backup            读写主备份 opsdesk-data.json
+      kind='named'  -> /__opsdesk/backup/<文件名>    读写带名快照
+      kind='list'   -> /__opsdesk/backups            列出目录里的所有备份
+      kind=None     -> 不是备份接口
+    """
+    p = path.split("?")[0]
+    if p == BACKUP_LIST_PATH:
+        return "list", None
+    if p == BACKUP_PATH:
+        return "main", BACKUP_NAME
+    if p.startswith(BACKUP_PATH + "/"):
+        raw = p[len(BACKUP_PATH) + 1:]
+        safe = _safe_backup_name(raw)
+        if not safe:
+            return "invalid", None
+        return "named", safe
+    return None, None
 
 
 class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
@@ -67,13 +122,41 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.split("?")[0] != BACKUP_PATH:
+        kind, name = _parse_backup_path(self.path)
+        if kind is None:
             super().do_GET()
+            return
+        if kind == "invalid":
+            self._send_json(400, {"ok": False, "error": "备份文件名不合法"})
             return
         if not _is_local_client(self.client_address):
             self._send_json(403, {"ok": False, "error": "仅允许本机访问"})
             return
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), BACKUP_NAME)
+
+        if kind == "list":
+            items = []
+            try:
+                for fn in sorted(os.listdir(_base_dir())):
+                    if not fn.startswith("opsdesk") or not fn.endswith(".json"):
+                        continue
+                    if not _safe_backup_name(fn):
+                        continue
+                    fp = os.path.join(_base_dir(), fn)
+                    if not os.path.isfile(fp):
+                        continue
+                    try:
+                        items.append({"name": fn, "mtime": os.path.getmtime(fp),
+                                      "bytes": os.path.getsize(fp)})
+                    except OSError:
+                        continue
+            except OSError as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
+                return
+            items.sort(key=lambda x: x["mtime"], reverse=True)
+            self._send_json(200, {"ok": True, "files": items})
+            return
+
+        path = os.path.join(_base_dir(), name)
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 content = fh.read()
@@ -83,12 +166,16 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
         except OSError as e:
             self._send_json(500, {"ok": False, "error": str(e)})
             return
-        self._send_json(200, {"ok": True, "file": BACKUP_NAME, "content": content,
+        self._send_json(200, {"ok": True, "file": name, "content": content,
                               "mtime": os.path.getmtime(path)})
 
     def do_PUT(self):
-        if self.path.split("?")[0] != BACKUP_PATH:
+        kind, name = _parse_backup_path(self.path)
+        if kind is None:
             self._send_json(405, {"ok": False, "error": "不支持的方法"})
+            return
+        if kind == "invalid":
+            self._send_json(400, {"ok": False, "error": "备份文件名不合法"})
             return
         if not _is_local_client(self.client_address):
             self._send_json(403, {"ok": False, "error": "仅允许本机访问"})
@@ -109,23 +196,35 @@ class NoCacheHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "内容不是合法 JSON：%s" % e})
             return
 
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), BACKUP_NAME)
+        path = os.path.join(_base_dir(), name)
         try:
             with BACKUP_LOCK:
+                # 写主备份前先把上一份轮转保留：导入旧备份这类误操作还能回滚
+                if kind == "main" and os.path.exists(path):
+                    prev = os.path.join(_base_dir(), BACKUP_PREV_NAME)
+                    try:
+                        with open(path, "r", encoding="utf-8") as src:
+                            _atomic_write(prev, src.read())
+                    except OSError:
+                        pass
                 _atomic_write(path, content)
         except OSError as e:
             self._send_json(500, {"ok": False, "error": str(e)})
             return
-        self._send_json(200, {"ok": True, "file": BACKUP_NAME, "bytes": len(raw)})
+        self._send_json(200, {"ok": True, "file": name, "bytes": len(raw)})
 
     def do_DELETE(self):
-        if self.path.split("?")[0] != BACKUP_PATH:
+        kind, name = _parse_backup_path(self.path)
+        if kind is None or kind == "list":
             self._send_json(405, {"ok": False, "error": "不支持的方法"})
+            return
+        if kind == "invalid":
+            self._send_json(400, {"ok": False, "error": "备份文件名不合法"})
             return
         if not _is_local_client(self.client_address):
             self._send_json(403, {"ok": False, "error": "仅允许本机访问"})
             return
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), BACKUP_NAME)
+        path = os.path.join(_base_dir(), name)
         try:
             with BACKUP_LOCK:
                 if os.path.exists(path):

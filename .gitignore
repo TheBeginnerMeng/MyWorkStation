@@ -12,6 +12,10 @@ opsdesk-backup-*.json
 # 目录级数据备份：程序运行时自动生成，含用户的真实工作数据，绝不入库
 opsdesk-data.json
 opsdesk-data.json.tmp
+# 上一份主备份的轮转副本（防止误覆盖后无法回滚）
+opsdesk-data.prev.json
+# 导入 / 恢复前的自动快照（用于一键撤销误操作）
+opsdesk-snapshot-*.json
 # 诊断报告导出
 opsdesk-diagnostic-*.json
 data/

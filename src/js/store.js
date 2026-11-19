@@ -253,6 +253,91 @@
     return res.removed;
   }
 
+  /* ---------------- 导入：快照 / 覆盖 / 合并 / 撤销 ----------------
+     导入是唯一能一次性抹掉全部数据的操作，所以必须给它留后路：
+       1. 导入前把「当前状态」存进撤销槽（localStorage，不依赖本地服务）
+       2. 导入同时写一份目录快照文件（跟着程序文件夹走）
+       3. 导入后可以一键撤销，把数据原样还回去
+     没有这三层，导入一份旧备份就等于把新数据永久删掉了。 */
+
+  var UNDO_KEY = 'opsdesk:undo:v1';
+
+  /** 把当前状态存进撤销槽（导入前调用） */
+  function snapshotForUndo(label) {
+    if (!state) return false;
+    try {
+      global.localStorage.setItem(
+        UNDO_KEY,
+        JSON.stringify({ at: Date.now(), label: label || 'import', state: state })
+      );
+      return true;
+    } catch (e) {
+      // 配额不足等异常：撤销功能降级，但不影响导入本身
+      return false;
+    }
+  }
+
+  /** 是否存在可撤销的导入 */
+  function canUndoImport() {
+    try {
+      var raw = global.localStorage.getItem(UNDO_KEY);
+      if (!raw) return false;
+      var rec = JSON.parse(raw);
+      return !!(rec && rec.state && typeof rec.state === 'object');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 撤销上一次导入：把状态恢复成导入前的快照 */
+  function undoImport() {
+    var rec = null;
+    try {
+      var raw = global.localStorage.getItem(UNDO_KEY);
+      if (!raw) return null;
+      rec = JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+    if (!rec || !rec.state) return null;
+    var restored = Seed.normalize(rec.state);
+    mutate(function (s) {
+      Object.keys(s).forEach(function (k) {
+        delete s[k];
+      });
+      Object.assign(s, restored);
+    }, 'import:undo');
+    try {
+      global.localStorage.removeItem(UNDO_KEY);
+    } catch (e) {
+      /* ignore */
+    }
+    return restored;
+  }
+
+  /** 整体替换：导入文件完全覆盖当前数据 */
+  function replaceWith(normalized) {
+    mutate(function (s) {
+      Object.keys(s).forEach(function (k) {
+        delete s[k];
+      });
+      Object.assign(s, normalized);
+    }, 'import:replace');
+    return state;
+  }
+
+  /** 合并导入：当前数据一条不删，文件里独有的记录补进来 */
+  function mergeWith(incoming) {
+    var merged = Seed.mergeState(state, incoming);
+    mutate(function (s) {
+      Object.keys(s).forEach(function (k) {
+        delete s[k];
+      });
+      Object.assign(s, merged);
+    }, 'import:merge');
+    return merged;
+  }
+
   /* ---------------- 任务 → 时间流水联动 ----------------
      任务本身就带日期与起止时间：做完了，就等于这段时间花在了这件事上，
      不应该让人再重复录一条流水。这里把「已完成的任务」自动落成一条流水，
@@ -680,6 +765,11 @@
     appendDemo: appendDemo,
     purgeDemo: purgeDemo,
     demoStats: demoStats,
+    snapshotForUndo: snapshotForUndo,
+    canUndoImport: canUndoImport,
+    undoImport: undoImport,
+    replaceWith: replaceWith,
+    mergeWith: mergeWith,
     syncTaskTimeLogs: syncTaskTimeLogs,
     backfillTaskTimeLogs: backfillTaskTimeLogs,
     ignoreTaskTimeLog: ignoreTaskTimeLog,

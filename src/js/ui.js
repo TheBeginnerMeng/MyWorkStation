@@ -109,8 +109,10 @@
    * 确认框
    * @param danger  true = 危险操作（红色按钮）
    * @param okLabel 确认按钮文案（可选，默认 danger 时为「确认删除」）
+   * @param extra   可选的第三按钮 { label, className, onClick }
+   *                用于「覆盖导入 / 合并导入」这类需要二选一语义的操作
    */
-  UI.confirm = function (title, message, onYes, danger, okLabel) {
+  UI.confirm = function (title, message, onYes, danger, okLabel, extra) {
     var btn = U.el('button', {
       class: 'btn ' + (danger ? 'btn-danger' : 'btn-primary') + ' btn-lg',
       onclick: function () {
@@ -119,19 +121,35 @@
       },
     }, [okLabel || (danger ? '确认删除' : '确认')]);
 
+    var footer = [
+      U.el('button', {
+        class: 'btn btn-lg',
+        onclick: function () {
+          m.close();
+        },
+      }, ['取消']),
+    ];
+
+    if (extra && extra.label) {
+      footer.push(
+        U.el('button', {
+          class: 'btn ' + (extra.className || 'btn-primary') + ' btn-lg',
+          onclick: function () {
+            m.close();
+            extra.onClick && extra.onClick();
+          },
+        }, [extra.label])
+      );
+    }
+    footer.push(btn);
+
     var m = UI.modal({
       title: title,
       width: 'max-w-md',
-      body: U.el('p', { class: 'text-[13px] leading-relaxed text-dim', text: message }),
-      footer: [
-        U.el('button', {
-          class: 'btn btn-lg',
-          onclick: function () {
-            m.close();
-          },
-        }, ['取消']),
-        btn,
-      ],
+      body: typeof message === 'string'
+        ? U.el('p', { class: 'text-[13px] leading-relaxed text-dim', text: message })
+        : U.el('div', { class: 'text-[13px] leading-relaxed text-dim' }, [message]),
+      footer: footer,
     });
     return m;
   };
