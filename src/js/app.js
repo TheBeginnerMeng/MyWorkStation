@@ -834,13 +834,15 @@
 
     // 右栏：复制 / 重新生成
     U.$('#right-copy').addEventListener('click', function () {
-      var md = global.OpsDesk.Briefing.markdown;
-      if (!md) {
-        md = global.OpsDesk.Briefing.build();
+      // 右栏复制同样给纯文本：这是「粘到微信」的主路径，不该带 Markdown 标记
+      var plain = global.OpsDesk.Briefing.plain;
+      if (!plain) {
+        global.OpsDesk.Briefing.build();
         global.OpsDesk.App.render();
+        plain = global.OpsDesk.Briefing.plain;
       }
-      U.copy(md).then(function (ok) {
-        U.toast(ok ? '已复制站会稿到剪贴板' : '复制失败，请手动选择文本', ok ? 'success' : 'error');
+      U.copy(plain).then(function (ok) {
+        U.toast(ok ? '已复制站会稿（纯文本）' : '复制失败，请手动选择文本', ok ? 'success' : 'error');
       });
     });
     U.$('#right-regen').addEventListener('click', function () {

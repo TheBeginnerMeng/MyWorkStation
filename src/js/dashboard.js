@@ -434,10 +434,14 @@
             }, ['⊞ 登记取数']),
             U.el('button', {
               class: 'btn btn-primary',
+              title: '生成站会稿并复制纯文本（可直接粘到微信）',
               onclick: function () {
-                var md = global.OpsDesk.Briefing.build();
+                global.OpsDesk.Briefing.build();
                 global.OpsDesk.App.go('briefing');
-                setTimeout(function () { U.copy(md); U.toast('站会稿已生成并复制', 'success'); }, 220);
+                setTimeout(function () {
+                  U.copy(global.OpsDesk.Briefing.plain);
+                  U.toast('站会稿已生成并复制（纯文本）', 'success');
+                }, 220);
               },
             }, ['⚡ 生成站会稿']),
           ]),

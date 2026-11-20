@@ -128,17 +128,31 @@ test('简报：今日工作计划应带时间段', async () => {
     const planSection = section(md, '## 📅');
     assert.ok(/\d{2}:\d{2}-\d{2}:\d{2}/.test(planSection), '计划段缺少时间段');
 
+    // 排期口径：站会当天优先，同一天内按开始时间升序（与实现一致）
     const pending = env.Store.state.tasks
       .filter((t) => t.status !== 'done')
       .filter((t) => t.date === env.Utils.today() || t.date === env.Utils.tomorrow())
-      .sort((a, b) => (a.date === b.date ? 0 : a.date === env.Utils.today() ? -1 : 1));
-    // 上限内的条目必须出现
-    pending.slice(0, env.Briefing.limits.plan).forEach((t) => {
-      assert.ok(planSection.includes(t.title), `计划段缺少任务「${t.title}」`);
+      .sort((a, b) => {
+        if (a.date !== b.date) return a.date === env.Utils.today() ? -1 : 1;
+        return a.startTime.localeCompare(b.startTime);
+      });
+    const todayList = pending.filter((t) => t.date === env.Utils.today());
+    const nextList = pending.filter((t) => t.date === env.Utils.tomorrow());
+
+    // 当天与次日各自按配额取前 N 条，这些条目必须出现
+    todayList.slice(0, env.Briefing.limits.plan).forEach((t) => {
+      assert.ok(planSection.includes(t.title), `计划段缺少当天任务「${t.title}」`);
     });
-    // 超出上限的应折叠提示，而不是硬塞
-    if (pending.length > env.Briefing.limits.plan) {
-      assert.ok(/另有 \d+ 项排期未展开/.test(planSection), '超出上限的排期应折叠提示');
+    nextList.slice(0, env.Briefing.limits.planNext).forEach((t) => {
+      assert.ok(planSection.includes(t.title), `计划段缺少次日任务「${t.title}」`);
+    });
+
+    // 超出配额的部分应折叠提示，而不是硬塞
+    const shownCount =
+      Math.min(todayList.length, env.Briefing.limits.plan) +
+      Math.min(nextList.length, env.Briefing.limits.planNext);
+    if (pending.length > shownCount) {
+      assert.ok(/另有 \d+ 项排期未展开/.test(planSection), '超出配额的排期应折叠提示');
     }
   } finally {
     env.cleanup();
@@ -458,6 +472,95 @@ test('简报：改站会日期后，右栏数据来源应按新口径刷新', as
     assert.ok(text.includes('今日至今'), '站会日为明天时，已完成口径应为「今日至今」');
     assert.ok(text.includes('明日待办'), '站会日为明天时，排期口径应为「明日待办」');
     assert.ok(!text.includes('昨日至今'), '旧口径「昨日至今」应随站会日期刷新');
+  } finally {
+    env.cleanup();
+  }
+});
+
+/* ============================================================
+   纯文本版：粘到微信/群里不带格式标记，且只保留口播需要的内容
+   ============================================================ */
+
+test('简报：纯文本版不应带任何 Markdown 标记', async () => {
+  const env = await createSeededEnv();
+  try {
+    env.Briefing.build();
+    const plain = env.Briefing.plain;
+    assert.ok(plain.length > 0, '未生成纯文本');
+    assert.ok(plain.startsWith('【'), `纯文本标题应使用【】，实际：${plain.slice(0, 20)}`);
+    assert.ok(!plain.includes('##'), '纯文本不应含二级标题井号');
+    assert.ok(!/^\s*-\s/m.test(plain), '纯文本不应含列表短横线');
+    assert.ok(!plain.includes('｜ 汇报人'), '纯文本不应含「汇报人」');
+    assert.ok(!plain.includes('口播约'), '纯文本不应含口播自检页脚');
+    assert.ok(!plain.includes('---'), '纯文本不应含分隔线');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：纯文本版应聚焦产出与已解决故障，并短于 Markdown 版', async () => {
+  const env = await createSeededEnv();
+  try {
+    env.Briefing.build();
+    const plain = env.Briefing.plain;
+    const md = env.Briefing.markdown;
+
+    // 核心产出（完成了什么工作任务）必须在纯文本里
+    const doneTasks = env.Store.state.tasks
+      .filter((t) => t.status === 'done')
+      .filter((t) => t.date === env.Utils.yesterday() || t.date === env.Utils.today());
+    doneTasks.slice(0, env.Briefing.limits.completed).forEach((t) => {
+      assert.ok(plain.includes(t.title), `纯文本缺少已完成任务「${t.title}」`);
+    });
+
+    // 已解决的故障（解决了什么问题）必须在纯文本里，且排在跟进中的前面
+    const resolved = env.Store.state.incidents.find((i) => i.status === 'resolved');
+    assert.ok(resolved, '演示数据缺少已解决故障');
+    assert.ok(plain.includes(resolved.title), '纯文本缺少已解决故障');
+    const tracking = env.Store.state.incidents.find((i) => i.status !== 'resolved');
+    if (tracking && plain.includes(tracking.title)) {
+      assert.ok(
+        plain.indexOf(resolved.title) < plain.indexOf(tracking.title),
+        '已解决故障应排在跟进中故障之前'
+      );
+    }
+
+    // 纯文本省略了进展摘要与备注，应明显短于 Markdown 版
+    assert.ok(plain.length < md.length, `纯文本应短于 Markdown（${plain.length} vs ${md.length}）`);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：界面应同时提供复制纯文本与复制 Markdown', async () => {
+  const env = await createSeededEnv();
+  try {
+    env.Briefing.build();
+    env.Briefing.render(env.document.getElementById('view-root'));
+    const root = env.document.getElementById('view-root');
+    const buttons = Array.from(root.querySelectorAll('button')).map((b) => b.textContent);
+    assert.ok(buttons.some((b) => /复制纯文本/.test(b)), '缺少复制纯文本按钮');
+    assert.ok(buttons.some((b) => /复制 Markdown/.test(b)), '缺少复制 Markdown 按钮');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：一键生成并复制到剪贴板的应是纯文本', async () => {
+  const env = await createSeededEnv();
+  try {
+    env.OpsDesk.App.go('dashboard');
+    const root = env.document.getElementById('view-root');
+    const btn = Array.from(root.querySelectorAll('button')).find((b) => /生成站会稿/.test(b.textContent));
+    assert.ok(btn, '总览缺少生成站会稿按钮');
+    btn.click();
+    await new Promise((r) => setTimeout(r, 300));
+
+    const buf = await env.window.navigator.clipboard.readText();
+    assert.ok(buf.length > 0, '剪贴板为空');
+    assert.ok(!buf.includes('#'), '剪贴板内容仍带 Markdown 标记');
+    assert.ok(!buf.includes('口播约'), '剪贴板内容仍带口播自检页脚');
+    assert.ok(buf.startsWith('【'), '剪贴板内容不是纯文本格式');
   } finally {
     env.cleanup();
   }

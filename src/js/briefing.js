@@ -11,6 +11,7 @@
   var Store = global.OpsDesk.Store;
 
   var lastMarkdown = '';
+  var lastPlain = '';
   var lastMeta = null;
   /* 站会日期锚点：默认今天；用户手动选过其它日期后保持不变 */
   var anchorDate = '';
@@ -147,10 +148,11 @@
 
   var LIMITS = {
     completed: 3,  // 昨日产出最多几条
-    tracking: 3,   // 跟进中故障最多几条
-    resolved: 1,   // 已解决故障最多几条
+    tracking: 2,   // 跟进中故障最多几条
+    resolved: 2,   // 已解决故障最多几条
     focus: 2,      // 重点项目最多几项
-    plan: 5,       // 今日计划最多几条
+    plan: 3,       // 站会当天的排期最多几条
+    planNext: 2,   // 次日排期最多几条
     blocked: 2,    // 阻塞项最多几条
   };
   var NOTE_MAX = 22; // 单条附注最长字数
@@ -193,8 +195,14 @@
     /* ---- 3. 重点项目：旗舰项目 + 标记为长线的任务 ---- */
     var focusItems = pickFocus();
 
-    /* ---- 4. 站会当天/次日排期（未完成） ---- */
+    /* ---- 4. 站会当天/次日排期（未完成） ----
+       排期按「天」分配配额，而不是从混合列表里硬截前 N 条：
+       否则当天的排期一多，次日会被整体挤出稿子，站台就不知道明天要做什么。 */
     var planTasks = pickPlan(D);
+    var planOnDay = planTasks.filter(function (t) { return t.date === D; }).slice(0, LIMITS.plan);
+    var planOnNext = planTasks.filter(function (t) { return t.date !== D; }).slice(0, LIMITS.planNext);
+    var planShown = planOnDay.concat(planOnNext);
+    var planRest = planTasks.length - planShown.length;
 
     /* ---- 5. 阻塞项：不限日期，站会最需要被听见的问题 ---- */
     var blocked = s.tasks.filter(function (t) {
@@ -204,97 +212,135 @@
       return (a.priority || '').localeCompare(b.priority || '');
     });
 
-    /* ---- 组装 Markdown（每条一行，不展开明细） ---- */
+    /* ---- 组装 ----
+       同时产出两版：
+         md    —— Markdown 版（页面预览 / 导出 .md），带全部细节
+         plain —— 纯文本版（粘到微信/群里），去掉标记与只适合「细看」的修饰
+                  （进展摘要、备注、汇报人、口播自检页脚），口播更干净。 */
     var md = [];
-    md.push('# 晨会 · ' + U.shortDate(D) + ' ' + U.weekCn(U.parseYmd(D)));
-    md.push('');
+    var plain = [];
+
+    /** 段落标题 */
+    function head(text) {
+      md.push('## ' + text);
+      plain.push(text);
+    }
+    /** 列表条目；plainText 为纯文本版的精简措辞，省略则与 Markdown 版一致 */
+    function item(text, plainText) {
+      md.push('- ' + text);
+      plain.push('· ' + (plainText == null ? text : plainText));
+    }
+    /** 空行 */
+    function gap() {
+      md.push('');
+      plain.push('');
+    }
+
+    var title = '晨会 · ' + U.shortDate(D) + ' ' + U.weekCn(U.parseYmd(D));
+    md.push('# ' + title);
+    plain.push('【' + title + '】');
+    gap();
+    // 口径说明：纯文本版去掉「汇报人：我」——发到群里没人需要看这个
     md.push('> ' + U.friendlyDate(prev) + '至今 ｜ 汇报人：我');
-    md.push('');
+    plain.push(U.friendlyDate(prev) + '至今');
+    gap();
 
     /* 1. 核心产出 */
-    md.push('## 📝 ' + relDay(prev) + '产出');
-    md.push('');
+    head('📝 ' + relDay(prev) + '产出');
+    gap();
     if (completed.length) {
       completed.slice(0, LIMITS.completed).forEach(function (t) {
-        md.push('- ✅ ' + t.title + ' · ' + Store.projectName(t.project));
+        item('✅ ' + t.title + ' · ' + Store.projectName(t.project));
       });
       if (completed.length > LIMITS.completed) {
-        md.push('- …另有 ' + (completed.length - LIMITS.completed) + ' 项已完成');
+        item('…另有 ' + (completed.length - LIMITS.completed) + ' 项已完成');
       }
     } else {
-      md.push('- ' + relDay(prev) + '无已完成任务');
+      item(relDay(prev) + '无已完成任务');
     }
-    md.push('');
+    gap();
 
-    /* 2. 生产问题 */
-    md.push('## 🚨 生产问题');
-    md.push('');
+    /* 2. 生产问题
+       已解决排在前面：站会先讲「昨天解决了什么问题」，跟进中的风险随后补上。 */
+    head('🚨 生产问题');
+    gap();
     if (recent.length) {
       var shown = 0;
-      tracking.slice(0, LIMITS.tracking).forEach(function (i) {
-        var st = Store.dictItem('incidentStatus', i.status);
-        var line = '- ⏳ ' + i.title + ' · ' + st.label;
-        if (i.solution) line += '（' + U.trunc(i.solution, NOTE_MAX) + '）';
-        md.push(line);
+      resolved.slice(0, LIMITS.resolved).forEach(function (i) {
+        item('✅ ' + i.title + ' · 已解决');
         shown++;
       });
-      resolved.slice(0, LIMITS.resolved).forEach(function (i) {
-        md.push('- ✅ ' + i.title + ' · 已解决');
+      tracking.slice(0, LIMITS.tracking).forEach(function (i) {
+        var st = Store.dictItem('incidentStatus', i.status);
+        var brief = '⏳ ' + i.title + ' · ' + st.label;
+        var line = brief;
+        if (i.solution) line += '（' + U.trunc(i.solution, NOTE_MAX) + '）';
+        // 纯文本版不展开处置进展：口播只报标题和状态，明细回源到故障模块查
+        item(line, brief);
         shown++;
       });
       var rest = recent.length - shown;
-      if (rest > 0) md.push('- …另有 ' + rest + ' 起故障');
+      if (rest > 0) item('…另有 ' + rest + ' 起故障');
     } else {
-      md.push('- 近 7 天无生产问题');
+      item('近 7 天无生产问题');
     }
-    md.push('');
+    gap();
 
     /* 3. 重点项目 */
-    md.push('## 🎯 重点项目');
-    md.push('');
+    head('🎯 重点项目');
+    gap();
     if (focusItems.length) {
       focusItems.slice(0, LIMITS.focus).forEach(function (it) {
-        var line = '- ' + it.label;
-        if (it.detail) line += '（' + it.detail + '）';
+        var brief = it.label + (it.detail ? '（' + it.detail + '）' : '');
+        var line = brief;
         if (it.note) line += ' · ' + U.trunc(it.note, NOTE_MAX);
-        md.push(line);
+        // 纯文本版省略备注：备注是给页面细看的，不进群消息
+        item(line, brief);
       });
       if (focusItems.length > LIMITS.focus) {
-        md.push('- …另有 ' + (focusItems.length - LIMITS.focus) + ' 个重点项目');
+        item('…另有 ' + (focusItems.length - LIMITS.focus) + ' 个重点项目');
       }
     } else {
-      md.push('- 暂无重点/长线事项');
+      item('暂无重点/长线事项');
     }
-    md.push('');
+    gap();
 
     /* 4. 站会当天计划（阻塞项优先报） */
-    md.push('## 📅 ' + relDay(D) + '计划');
-    md.push('');
+    head('📅 ' + relDay(D) + '计划');
+    gap();
     if (blocked.length) {
       blocked.slice(0, LIMITS.blocked).forEach(function (t) {
-        md.push('- ⚠️ 阻塞：' + t.title + (t.note ? ' — ' + U.trunc(t.note, NOTE_MAX) : ''));
+        item(
+          '⚠️ 阻塞：' + t.title + (t.note ? ' — ' + U.trunc(t.note, NOTE_MAX) : ''),
+          '⚠️ 阻塞：' + t.title
+        );
       });
-      md.push('');
+      gap();
     }
-    if (planTasks.length) {
-      planTasks.slice(0, LIMITS.plan).forEach(function (t) {
+    if (planShown.length) {
+      planShown.forEach(function (t) {
         // 非站会当天的排期加日名标签，避免「今日/次日」混在一段里看不出归属
-        var line = '- ' + (t.date === D ? '' : relDay(t.date) + ' ') +
+        var line = (t.date === D ? '' : relDay(t.date) + ' ') +
           t.startTime + '-' + t.endTime + ' ' + t.title + ' · ' + Store.projectName(t.project);
         if (t.priority === 'P0') line += ' P0';
-        md.push(line);
+        item(line);
       });
-      if (planTasks.length > LIMITS.plan) {
-        md.push('- …另有 ' + (planTasks.length - LIMITS.plan) + ' 项排期未展开');
+      if (planRest > 0) {
+        item('…另有 ' + planRest + ' 项排期未展开');
       }
     } else if (!blocked.length) {
-      md.push('- ' + relDay(D) + '暂无排期');
+      item(relDay(D) + '暂无排期');
     }
-    md.push('');
+    gap();
 
-    /* 页脚：口播时长自检 */
-    var text = md.join('\n');
-    var visible = text
+    /* ---- 正文到此结束 ----
+       正文与页脚分开构建：页脚是「口播时长 / 条目统计」这类自检信息，
+       只给页面预览看，对「念给同事听」和「粘到微信」都是噪音，
+       因此不进纯文本版。 */
+    var bodyText = md.join('\n');
+
+    /* 口播时长自检（只算正文，不含页脚） */
+    var visible = bodyText
       .replace(/^[#>\-*\|\s]+/gm, '')
       .replace(/[`*]/g, '')
       .replace(/\s+/g, ' ');
@@ -324,11 +370,13 @@
       generatedAt: Date.now(),
     };
 
-    text = md.join('\n');
+    var text = md.join('\n');
     lastMeta = meta;
     // build() 是生成结果的唯一入口：结果在此落地，
     // 保证任何调用方（含右栏复制按钮）拿到的都是最新内容
     lastMarkdown = text;
+    // 纯文本版：去掉全部 Markdown 标记与页脚，可直接粘到微信/群里
+    lastPlain = plain.join('\n').replace(/\n+$/, '');
     return text;
   }
 
@@ -405,7 +453,7 @@
     [
       { label: '录入生产问题', fn: function () { global.OpsDesk.Incidents.openEditor(null); } },
       { label: '新建日程任务', fn: function () { global.OpsDesk.Tasks.openEditor(null); } },
-      { label: '记录时间段', fn: function () { global.OpsDesk.TimeLog.openEditor(null); } },
+      { label: '记录时间段', fn: function () { global.OpsDesk.TimeLog.openEditor(null, { date: U.today() }); } },
       { label: '查看今日时间线', fn: function () { global.OpsDesk.App.go('tasks'); } },
     ].forEach(function (a) {
       qBody.appendChild(
@@ -448,15 +496,31 @@
       },
     }, ['⚡ 生成站会稿']);
 
+    var copyPlainBtn = U.el('button', {
+      class: 'btn btn-lg',
+      title: '复制纯文本（无 Markdown 标记），可直接粘贴到微信/群里',
+      onclick: function () {
+        if (!lastPlain) {
+          U.toast('请先生成站会稿', 'warn');
+          return;
+        }
+        U.copy(lastPlain).then(function (ok) {
+          if (ok) U.toast('已复制纯文本，可直接粘到微信', 'success');
+          else U.toast('复制失败，请手动选择文本', 'error');
+        });
+      },
+    }, ['📋 复制纯文本']);
+
     var copyBtn = U.el('button', {
       class: 'btn btn-lg',
+      title: '复制 Markdown 源码（适合 Obsidian / 文档）',
       onclick: function () {
         if (!lastMarkdown) {
           U.toast('请先生成站会稿', 'warn');
           return;
         }
         U.copy(lastMarkdown).then(function (ok) {
-          if (ok) U.toast('已复制到剪贴板', 'success');
+          if (ok) U.toast('已复制 Markdown 到剪贴板', 'success');
           else U.toast('复制失败，请手动选择文本', 'error');
         });
       },
@@ -495,6 +559,7 @@
             ]),
             dateHint,
             genBtn,
+            copyPlainBtn,
             copyBtn,
             dlBtn,
           ]),
@@ -525,6 +590,8 @@
     render: render,
     build: buildMarkdown,
     get markdown() { return lastMarkdown; },
+    /** 纯文本版（无 Markdown 标记、不含页脚统计），用于粘到微信/群里 */
+    get plain() { return lastPlain; },
     get meta() { return lastMeta; },
     get anchor() { return currentAnchor(); },
     limits: LIMITS,

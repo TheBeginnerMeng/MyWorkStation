@@ -321,7 +321,7 @@ myWorkStation/
 
 ```bash
 npm install          # 安装测试依赖：jsdom、fake-indexeddb
-npm test             # 运行全部测试（246 项，约 5s）
+npm test             # 运行全部测试（250 项，约 5s）
 npm run test:watch   # 监听模式
 ```
 
