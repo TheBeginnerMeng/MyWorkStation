@@ -43,11 +43,12 @@ function expectTitle(env, ymd) {
   return '# 晨会 · ' + env.Utils.shortDate(ymd) + ' ' + env.Utils.weekCn(env.Utils.parseYmd(ymd));
 }
 
-test('简报：生成的站会稿应包含规格要求的四个段落', async () => {
+test('简报：生成的站会稿应包含规格要求的各个段落', async () => {
   const env = await createSeededEnv();
   try {
     const md = env.Briefing.build();
     assert.ok(/📝.*昨日产出/.test(md), '缺少「昨日产出」段落');
+    assert.ok(/⏱.*时间投入/.test(md), '缺少「时间投入」段落');
     assert.ok(/🚨.*生产问题/.test(md), '缺少「生产问题」段落');
     assert.ok(/🎯.*重点项目/.test(md), '缺少「重点项目」段落');
     assert.ok(/📅.*今日计划/.test(md), '缺少「今日计划」段落');
@@ -181,9 +182,12 @@ test('简报：站会稿应精简到 1-2 分钟念得完', async () => {
     const meta = env.Briefing.meta;
     const chars = visibleText(md).length;
 
-    // 站会预算：口播不超过 2 分钟，念出来的字数不超过 500
+    // 站会预算：口播不超过 2 分钟，念出来的字数不超过 640
+    // （640 是 120 秒口播上限对应的字数天花板；
+    //   加入「时间投入」段落后字数上限由 500 放宽到 640，
+    //   但真正卡口的是口播秒数 —— 装不下时时间条目会自动折叠）
     assert.ok(meta.seconds <= 120, `口播 ${meta.seconds}s 超出站会时长`);
-    assert.ok(chars <= 500, `可见文本 ${chars} 字，超出站会稿预算`);
+    assert.ok(chars <= 640, `可见文本 ${chars} 字，超出站会稿预算`);
     // 与演示数据规模匹配：不应把每个字段都展开
     assert.ok(!md.includes('确认新节点磁盘配额与副本策略，输出容量测算表。'),
       '不应把任务备注整段搬进站会稿');
@@ -561,6 +565,202 @@ test('简报：一键生成并复制到剪贴板的应是纯文本', async () =>
     assert.ok(!buf.includes('#'), '剪贴板内容仍带 Markdown 标记');
     assert.ok(!buf.includes('口播约'), '剪贴板内容仍带口播自检页脚');
     assert.ok(buf.startsWith('【'), '剪贴板内容不是纯文本格式');
+  } finally {
+    env.cleanup();
+  }
+});
+
+
+/* ============================================================
+   时间投入：把时间流水账并进站会稿（与任务重复的不重复讲）
+   ============================================================ */
+
+/** 清空工作台（只留空白），便于对时间投入段落做确定性断言 */
+function clearAll(env) {
+  env.Store.mutate((s) => {
+    s.tasks.length = 0;
+    s.incidents.length = 0;
+    s.timeLogs.length = 0;
+    s.projects.length = 0;
+  }, 'test:clear');
+}
+
+/** 塞一条时间流水 */
+function addLog(env, log) {
+  env.Store.mutate((s) => {
+    s.timeLogs.push(Object.assign({
+      id: 'tl_t' + (s.timeLogs.length + 1),
+      date: env.Utils.today(),
+      startTime: '08:00',
+      endTime: '09:00',
+      category: 'dev',
+      desc: '',
+      project: null,
+      createdAt: Date.now(),
+    }, log));
+  }, 'test:seed-log');
+}
+
+/** 塞一个已完成任务 */
+function addDoneTask(env, task) {
+  env.Store.mutate((s) => {
+    s.tasks.push(Object.assign({
+      id: 'task_t' + (s.tasks.length + 1),
+      title: '某个已完成任务',
+      project: null,
+      date: env.Utils.today(),
+      startTime: '08:00',
+      endTime: '09:00',
+      status: 'done',
+      priority: 'P1',
+      note: '',
+      flagship: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }, task));
+  }, 'test:seed-task');
+}
+
+test('简报：时间流水账里的记录应写进站会稿', async () => {
+  const env = await createSeededEnv();
+  try {
+    clearAll(env);
+    addLog(env, { desc: '与同事梳理年度预算口径', startTime: '09:00', endTime: '10:30' });
+    addLog(env, { desc: '编写值班交接模板', startTime: '11:00', endTime: '11:30', category: 'ops' });
+
+    const md = env.Briefing.build();
+    const sec = section(md, '## ⏱');
+    assert.ok(/⏱/.test(md), '缺少「时间投入」段落');
+    assert.ok(sec.includes('与同事梳理年度预算口径'), '时间流水内容没有进稿');
+    assert.ok(sec.includes('编写值班交接模板'), '第二条时间流水没有进稿');
+    assert.ok(/合计 2h/.test(sec), '时间投入段落缺少合计时长');
+    assert.ok(/2 条记录/.test(sec), '时间投入段落缺少条数统计');
+    assert.strictEqual(env.Briefing.meta.timeLogCount, 2, 'meta 未统计时间流水条数');
+    assert.strictEqual(env.Briefing.meta.timeLogMinutes, 120, 'meta 未统计总时长');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：任务自动生成的流水不应与任务重复进稿', async () => {
+  const env = await createSeededEnv();
+  try {
+    clearAll(env);
+    addDoneTask(env, { id: 'task_link', title: '完成调度系统改造' });
+    // 这条流水带 taskId（任务自动生成），描述与任务标题刻意不同：
+    // 只有 taskId 这条判重规则能拦住它
+    addLog(env, {
+      id: 'tl_link', taskId: 'task_link',
+      desc: '联调与回归验证', startTime: '09:00', endTime: '11:00',
+    });
+
+    const md = env.Briefing.build();
+    const sec = section(md, '## ⏱');
+    assert.ok(md.includes('完成调度系统改造'), '已完成任务应出现在产出段落');
+    assert.ok(!sec.includes('联调与回归验证'), '与任务重复的流水不应再进时间投入段落');
+    assert.strictEqual(env.Briefing.meta.timeLogDup, 1, '去重计数应为 1');
+    assert.strictEqual(env.Briefing.meta.timeLogCount, 0, '去重后不应有可入稿的流水');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：与任务说的是同一件事的流水也应判为重复', async () => {
+  const env = await createSeededEnv();
+  try {
+    clearAll(env);
+    addDoneTask(env, { id: 'task_sim', title: '完成第 2 批次 8 个节点流量切换' });
+    // 手工补录的同一件事：措辞不同，但说的是同一件事
+    addLog(env, { id: 'tl_sim', desc: '第 2 批次节点流量切换', startTime: '10:00', endTime: '12:30' });
+
+    const md = env.Briefing.build();
+    const sec = section(md, '## ⏱');
+    assert.ok(!sec.includes('第 2 批次节点流量切换'), '与任务重复的流水不应再进时间投入段落');
+    assert.strictEqual(env.Briefing.meta.timeLogDup, 1, '去重计数应为 1');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：与任务无关的流水不应被误判为重复', async () => {
+  const env = await createSeededEnv();
+  try {
+    clearAll(env);
+    addDoneTask(env, { id: 'task_x', title: '完成调度系统改造' });
+    addLog(env, { id: 'tl_x', desc: '编写调度配置模板', startTime: '14:00', endTime: '15:00' });
+
+    const md = env.Briefing.build();
+    const sec = section(md, '## ⏱');
+    assert.ok(sec.includes('编写调度配置模板'), '无关的流水被误判成重复了');
+    assert.strictEqual(env.Briefing.meta.timeLogDup, 0, '不应有去重计数');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：演示数据里与任务重复的流水不应重复出现在稿中', async () => {
+  const env = await createSeededEnv();
+  try {
+    const md = env.Briefing.build();
+    const sec = section(md, '## ⏱');
+    // 演示任务「完成第 2 批次 8 个节点流量切换」与流水「第 2 批次节点流量切换」
+    // 是同一件事，稿子里只能出现一次
+    assert.ok(md.includes('完成第 2 批次 8 个节点流量切换'), '产出段落缺少该任务');
+    assert.ok(!sec.includes('第 2 批次节点流量切换'), '同一件事的流水不应重复进稿');
+    assert.ok(env.Briefing.meta.timeLogDup > 0, '未统计到去重条数');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：时间投入段落应受口播预算约束，装不下就折叠', async () => {
+  const env = await createSeededEnv();
+  try {
+    // 塞 10 条长描述的流水，确保装不下
+    for (let i = 1; i <= 10; i++) {
+      addLog(env, {
+        id: 'tl_bulk_' + i,
+        desc: '批量流水记录 ' + i + '：整理跨部门数据口径并同步给相关同事确认',
+        startTime: '0' + i + ':00',
+        endTime: '0' + i + ':30',
+      });
+    }
+    const md = env.Briefing.build();
+    const meta = env.Briefing.meta;
+    assert.ok(meta.seconds <= 120, `口播 ${meta.seconds}s 超出站会时长`);
+    assert.ok(/另有 \d+ 条记录/.test(section(md, '## ⏱')), '超出预算的流水应折叠成条数');
+    assert.ok(meta.timeLogShown < meta.timeLogCount, '展示条数应少于总条数');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：页脚与右栏数据来源应体现时间流水', async () => {
+  const env = await createSeededEnv();
+  try {
+    const md = env.Briefing.build();
+    assert.ok(/时间 \d+ 条/.test(md), '页脚缺少时间流水统计');
+
+    env.Briefing.render(env.document.getElementById('view-root'));
+    const root = env.document.getElementById('view-root');
+    const text = root.textContent;
+    assert.ok(text.includes('时间流水'), '右栏数据来源缺少时间流水');
+    assert.ok(/已去重/.test(text), '右栏未说明已去重');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('简报：纯文本版应含时间投入且不带 Markdown 标记', async () => {
+  const env = await createSeededEnv();
+  try {
+    clearAll(env);
+    addLog(env, { desc: '与同事梳理年度预算口径', startTime: '09:00', endTime: '10:30' });
+    env.Briefing.build();
+    const plain = env.Briefing.plain;
+    assert.ok(plain.includes('⏱'), '纯文本版缺少时间投入段落');
+    assert.ok(plain.includes('与同事梳理年度预算口径'), '纯文本版缺少流水内容');
+    assert.ok(!plain.includes('#'), '纯文本版混入了 Markdown 标记');
   } finally {
     env.cleanup();
   }

@@ -128,16 +128,148 @@
     return focusItems;
   }
 
+  /* ---------------- 时间投入（时间流水账） ----------------
+     站会要能回答「昨天时间花在哪了」，所以把时间流水账也并进稿子。
+     但时间流水里有一部分本来就是任务自动生成的（带 taskId），
+     那部分和「昨日产出」里的任务是同一件事，讲两遍就是重复，
+     所以只取与任务不重复的流水。 */
+
+  /** 标题归一化：判断流水描述是否与任务标题说的是同一件事 */
+  function normText(s) {
+    return String(s == null ? '' : s)
+      .replace(/\s+/g, '')
+      .replace(/[，,。.、：:；;！!？?（）()「」【】]/g, '')
+      .toLowerCase();
+  }
+
+  /** 字符二元组集合（中文没有词边界，按 2 字一组切，够用来判相似度） */
+  function bigrams(s) {
+    var out = {};
+    for (var i = 0; i < s.length - 1; i++) {
+      out[s.slice(i, i + 2)] = true;
+    }
+    return out;
+  }
+
+  /**
+   * 两段文字是不是在说同一件事（宽松判重）。
+   * 用「字符二元组包含率」：短的那条有多少比例被长的那条覆盖。
+   * 例：「第 2 批次节点流量切换」与「完成第 2 批次 8 个节点流量切换」
+   *     包含率 0.89 → 判为同一件事，前者不再重复进稿。
+   * 只在两边都足够长时才启用，避免「开会」这类短词误伤。
+   */
+  function sameThing(a, b) {
+    var x = normText(a);
+    var y = normText(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    if (x.length < 4 || y.length < 4) return false;
+    var bx = bigrams(x);
+    var by = bigrams(y);
+    var small = x.length <= y.length ? bx : by;
+    var large = x.length <= y.length ? by : bx;
+    var hit = 0;
+    Object.keys(small).forEach(function (g) {
+      if (large[g]) hit++;
+    });
+    var size = Object.keys(small).length;
+    if (!size) return false;
+    return hit / size >= 0.75;
+  }
+
+  /**
+   * 时间投入：产出窗口 [D-1, D] 内的流水，剔除与任务重复的。
+   *
+   * 重复判定（命中任一即算重复）：
+   *   1) 流水的 taskId 指向稿里已经讲过的任务 —— 这条流水本来就是
+   *      任务自动生成的，任务已经在「昨日产出」里讲过
+   *   2) 流水描述与稿里讲过的任务说的是同一件事 —— 手工补录的同一件事，
+   *      字面完全相同或高度相似都算重复
+   *
+   * @param {string} D 站会日期
+   * @param {Array} shownTasks 稿里「昨日产出」已经列出的任务
+   * @returns {{logs: Array, dup: number}} logs 按开始时间升序
+   */
+  function pickTimeLogs(D, shownTasks) {
+    var prev = shiftDate(D, -1);
+    var inWindow = Store.state.timeLogs.filter(function (l) {
+      return l.date === prev || l.date === D;
+    });
+
+    var covered = shownTasks || [];
+    var coveredIds = {};
+    covered.forEach(function (t) {
+      coveredIds[t.id] = true;
+    });
+
+    var logs = [];
+    var dup = 0;
+    inWindow.forEach(function (l) {
+      var dupByTask = !!(l.taskId && coveredIds[l.taskId]);
+      var dupByTitle = covered.some(function (t) {
+        return sameThing(t.title, l.desc);
+      });
+      if (dupByTask || dupByTitle) {
+        dup++;
+        return;
+      }
+      logs.push(l);
+    });
+
+    logs.sort(function (a, b) {
+      return U.toMin(a.startTime) - U.toMin(b.startTime);
+    });
+    return { logs: logs, dup: dup };
+  }
+
+  /** 时间构成：按分类汇总时长（长的在前） */
+  function timeBreakdown(logs) {
+    var map = {};
+    var order = [];
+    logs.forEach(function (l) {
+      var key = l.category || 'dev';
+      if (!map[key]) {
+        map[key] = 0;
+        order.push(key);
+      }
+      map[key] += U.duration(l.startTime, l.endTime);
+    });
+    return order
+      .map(function (k) {
+        return {
+          key: k,
+          label: Store.dictItem('timeCategory', k).label,
+          minutes: map[k],
+        };
+      })
+      .sort(function (a, b) {
+        return b.minutes - a.minutes;
+      });
+  }
+
+  /** 产出窗口：前一自然日 + 站会当天已完成的任务（最近完成的排前面） */
+  function pickCompletedSorted(D) {
+    var list = pickCompleted(D).slice();
+    list.sort(function (a, b) {
+      return (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
+    return list;
+  }
+
   /** 某站会日期口径下的数据来源统计（右栏概览用，与正文口径一致） */
   function sourceStats(D) {
     var planOnDay = Store.state.tasks.filter(function (t) {
       return t.date === D && t.status !== 'done';
     });
+    var shownTasks = pickCompletedSorted(D).slice(0, LIMITS.completed);
+    var timeInfo = pickTimeLogs(D, shownTasks);
     return {
       done: pickCompleted(D).length,
       open: pickIncidents().tracking.length,
       focus: pickFocus().length,
       plan: planOnDay.length,
+      time: timeInfo.logs.length,
+      timeDup: timeInfo.dup,
     };
   }
 
@@ -154,8 +286,10 @@
     plan: 3,       // 站会当天的排期最多几条
     planNext: 2,   // 次日排期最多几条
     blocked: 2,    // 阻塞项最多几条
+    timeLogs: 3,   // 时间投入最多列几条（还要受口播预算约束）
   };
   var NOTE_MAX = 22; // 单条附注最长字数
+  var TIME_DESC_MAX = 18; // 单条流水描述最长字数
   var SPOKEN_LIMIT = 120; // 站会时长上限（秒）
 
   /** 按日期+发生时刻倒序 */
@@ -163,6 +297,96 @@
     var ka = (a.date || '') + (a.occurredAt || '');
     var kb = (b.date || '') + (b.occurredAt || '');
     return kb < ka ? -1 : kb > ka ? 1 : 0;
+  }
+
+  /**
+   * 组装「时间投入」段落。
+   *
+   * 条目不是全放：站会稿必须 1-2 分钟念得完，所以按**剩余口播预算**
+   * 逐条装，装不下的折叠成「另有 N 条」，不硬塞（硬塞只会变成噪音）。
+   *
+   * @param {Array} logs    去重后的流水（按开始时间升序）
+   * @param {number} minutes 总时长（分钟）
+   * @param {number} dup     因与任务重复而剔除的条数
+   * @param {number} rest    剩余口播秒数
+   * @param {string} title   段落标题
+   * @returns {{md: string[], plain: string[]}|null}
+   */
+  function buildTimeBlock(logs, minutes, dup, rest, title) {
+    if (!logs.length) return null;
+
+    var md = [];
+    var plain = [];
+
+    /* 汇总行：总时长 + 条数 + 分类构成 */
+    var cats = timeBreakdown(logs).slice(0, 2);
+    var summary = '合计 ' + U.fmtDur(minutes) + ' · ' + logs.length + ' 条记录';
+    var summaryPlain = '合计 ' + U.fmtDur(minutes) + '，' + logs.length + ' 条';
+    if (cats.length) {
+      summary += ' · ' + cats.map(function (c) {
+        return c.label + ' ' + U.fmtDur(c.minutes);
+      }).join(' · ');
+      summaryPlain += '：' + cats.map(function (c) {
+        return c.label + ' ' + U.fmtDur(c.minutes);
+      }).join('、');
+    }
+
+    /* 条目：先按「花的时间多少」挑最值得说的几条，再按时间顺序展示 */
+    var picked = logs.slice().sort(function (a, b) {
+      return U.duration(b.startTime, b.endTime) - U.duration(a.startTime, a.endTime);
+    }).slice(0, LIMITS.timeLogs);
+    picked.sort(function (a, b) {
+      return U.toMin(a.startTime) - U.toMin(b.startTime);
+    });
+
+    var lines = [{ md: summary, plain: summaryPlain }];
+    picked.forEach(function (l) {
+      var dur = U.duration(l.startTime, l.endTime);
+      var desc = U.trunc(l.desc || '（无描述）', TIME_DESC_MAX);
+      var brief = desc + ' · ' + U.fmtDur(dur);
+      // 起止时间不全时只报时长，不拼出「08:00-」这种半截时间段
+      var range = l.startTime && l.endTime ? l.startTime + '-' + l.endTime + ' ' : '';
+      var full = range + brief;
+      var proj = Store.projectName(l.project);
+      if (proj && proj !== '未分配') full += ' · ' + proj;
+      lines.push({ md: full, plain: brief });
+    });
+
+    /* 按剩余预算逐条装 */
+    var used = 0;
+    var kept = [];
+    for (var i = 0; i < lines.length; i++) {
+      var cost = U.speakSeconds(lines[i].md);
+      if (used + cost > rest) break;
+      used += cost;
+      kept.push(lines[i]);
+    }
+    if (!kept.length) return null;
+
+    /* 剩下的折成一句（放得下才放） */
+    var shown = kept.length - 1; // 减去汇总行
+    var more = logs.length - shown;
+    if (more > 0) {
+      var moreLine = { md: '…另有 ' + more + ' 条记录', plain: '…另有 ' + more + ' 条记录' };
+      var moreCost = U.speakSeconds(moreLine.md);
+      if (used + moreCost <= rest) {
+        kept.push(moreLine);
+        used += moreCost;
+      }
+    }
+
+    md.push('## ⏱ ' + title);
+    plain.push('⏱ ' + title);
+    md.push('');
+    plain.push('');
+    kept.forEach(function (line) {
+      md.push('- ' + line.md);
+      plain.push('· ' + line.plain);
+    });
+    md.push('');
+    plain.push('');
+
+    return { md: md, plain: plain, shown: shown, total: logs.length, dup: dup };
   }
 
   /* ---------------- 聚合 + 组装 ---------------- */
@@ -181,10 +405,7 @@
     var next = shiftDate(D, 1);
 
     /* ---- 1. 核心产出：前一自然日 + 站会当天已完成（最近完成的排前面） ---- */
-    var completed = pickCompleted(D);
-    completed.sort(function (a, b) {
-      return (b.updatedAt || 0) - (a.updatedAt || 0);
-    });
+    var completed = pickCompletedSorted(D);
 
     /* ---- 2. 生产问题：近 7 天，跟进中优先 ---- */
     var inc = pickIncidents();
@@ -260,6 +481,10 @@
     }
     gap();
 
+    /* 时间投入段落插在「昨日产出」之后 —— 但内容最后才拼：
+       要先知道前面各段占了多少口播预算，才能决定这一段还能列几条。 */
+    var timeSlot = md.length;
+
     /* 2. 生产问题
        已解决排在前面：站会先讲「昨天解决了什么问题」，跟进中的风险随后补上。 */
     head('🚨 生产问题');
@@ -333,6 +558,34 @@
     }
     gap();
 
+    /* ---- 5. 时间投入：窗口内、与任务不重复的流水 ----
+       放到最后拼装：前面的段落占掉多少预算，决定这一段还能列几条。
+       重复的流水（任务自动生成的 / 与已完成任务同名的）不进稿，
+       避免同一件事在稿子里讲两遍。 */
+    var timeInfo = pickTimeLogs(D, completed.slice(0, LIMITS.completed));
+    var timeLogs = timeInfo.logs;
+    var timeMinutes = U.sum(timeLogs, function (l) {
+      return U.duration(l.startTime, l.endTime);
+    });
+    var timeShown = 0;
+    if (timeLogs.length) {
+      /* 剩余口播预算：总上限减去已经用掉的，再留出标题与空行 */
+      var usedText = md.join('\n')
+        .replace(/^[#>\-*\|\s]+/gm, '')
+        .replace(/[`*]/g, '')
+        .replace(/\s+/g, ' ');
+      var restSec = SPOKEN_LIMIT - U.speakSeconds(usedText) - 2;
+      var timeBlock = buildTimeBlock(
+        timeLogs, timeMinutes, timeInfo.dup, restSec,
+        relDay(prev) + '时间投入'
+      );
+      if (timeBlock) {
+        timeShown = timeBlock.shown;
+        md.splice.apply(md, [timeSlot, 0].concat(timeBlock.md));
+        plain.splice.apply(plain, [timeSlot, 0].concat(timeBlock.plain));
+      }
+    }
+
     /* ---- 正文到此结束 ----
        正文与页脚分开构建：页脚是「口播时长 / 条目统计」这类自检信息，
        只给页面预览看，对「念给同事听」和「粘到微信」都是噪音，
@@ -354,7 +607,8 @@
       '> ' + (over ? '⚠️ ' : '') + '口播约 ' + U.fmtSeconds(seconds) +
       (over ? '，已超站会时长，建议精简' : '，适合 1-2 分钟站会') +
       ' ｜ 已完成 ' + completed.length + ' · 故障 ' + recent.length +
-      ' · 重点 ' + focusItems.length + ' · 排期 ' + planTasks.length
+      ' · 重点 ' + focusItems.length + ' · 排期 ' + planTasks.length +
+      ' · 时间 ' + timeLogs.length + ' 条'
     );
 
     var meta = {
@@ -364,6 +618,10 @@
       flagshipCount: focusItems.length,
       planCount: planTasks.length,
       blockedCount: blocked.length,
+      timeLogCount: timeLogs.length,
+      timeLogMinutes: timeMinutes,
+      timeLogShown: timeShown,
+      timeLogDup: timeInfo.dup,
       seconds: seconds,
       chars: chars,
       over: over,
@@ -405,6 +663,13 @@
           U.el('span', { class: 'chip', text: '故障 ' + lastMeta.incidentCount + ' 起' }),
           U.el('span', { class: 'chip', text: '重点 ' + lastMeta.flagshipCount + ' 项' }),
           U.el('span', { class: 'chip', text: '排期 ' + lastMeta.planCount + ' 项' }),
+          lastMeta.timeLogCount
+            ? U.el('span', {
+                class: 'chip',
+                title: '时间流水 ' + lastMeta.timeLogCount + ' 条，其中 ' + lastMeta.timeLogDup + ' 条与任务重复已去重',
+                text: '工时 ' + U.fmtDur(lastMeta.timeLogMinutes),
+              })
+            : null,
           U.el('span', { class: 'num ml-auto', text: '生成于 ' + U.relTime(lastMeta.generatedAt) }),
         ])
       : null;
@@ -428,6 +693,13 @@
         { label: '跟进中故障', value: st.open, hint: '近 7 天未解决' },
         { label: '重点 / 长线任务', value: st.focus, hint: '领导关注' },
         { label: '站会日排期', value: st.plan, hint: relDay(D) + '待办' },
+        {
+          label: '时间流水',
+          value: st.time,
+          hint: st.timeDup
+            ? relDay(shiftDate(D, -1)) + '至今 · 已去重 ' + st.timeDup + ' 条'
+            : relDay(shiftDate(D, -1)) + '至今',
+        },
       ];
       sources.forEach(function (src) {
         srcBody.appendChild(
