@@ -8,7 +8,8 @@
 
 ### 方式一：一键启动（推荐日常使用）
 
-- **macOS / Linux / 麒麟 / UOS**：双击 `启动.command`（麒麟建议在终端执行 `./启动.command`，或用 `OpsDesk.desktop` 建桌面快捷方式）
+- **macOS**：双击 `启动.command`
+- **Linux / 麒麟 / UOS**：双击 `启动.sh`（麒麟建议在终端执行 `./启动.sh`，或用 `OpsDesk.desktop` 建桌面快捷方式）
 - **Windows**：双击 `start.bat`
 
 自动起本地服务并打开浏览器，**无需安装任何东西**（缺 Python 时会自动退回「直接打开文件」模式）。
@@ -54,7 +55,9 @@ npm run watch:css    # 开发时自动编译
 ```
 myWorkStation/
 ├── index.html                  # 应用骨架（三栏布局）
-├── 启动.command                # macOS / Linux / 麒麟：双击一键启动
+├── 启动.sh                     # Linux / 麒麟 / 统信：双击一键启动
+├── 启动.command                # macOS：双击一键启动
+├── launcher.sh                 # 启动器公共逻辑（被上面两个脚本调用）
 ├── start.bat                   # Windows：双击一键启动
 ├── serve.py                    # 本地静态服务器（禁用缓存 + 目录级数据备份接口）
 ├── OpsDesk.desktop             # Linux/麒麟：桌面快捷方式

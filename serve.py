@@ -240,7 +240,10 @@ def main():
     root = os.path.dirname(os.path.abspath(__file__))
     os.chdir(root)
 
-    class Server(socketserver.ThreadingTCPServer):
+    # 用 ThreadingMixIn + HTTPServer 组合，而不是 socketserver.ThreadingTCPServer：
+    # 后者要 Python 3.7+（麒麟 V10 的老版本 Python 可能更低），
+    # 前者自 Python 3.0 起就存在，兼容性更稳。
+    class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
         allow_reuse_address = True
         daemon_threads = True
 
