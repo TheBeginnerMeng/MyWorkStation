@@ -19,6 +19,9 @@
     keyword: '',
   };
 
+  /* 视图模式：cards = 逐个版本展开卡片；panorama = 一屏纵览所有版本投产了什么 */
+  var viewMode = 'cards';
+
   /* ---------------- 基础工具 ---------------- */
 
   function typeOf(key) {
@@ -617,6 +620,144 @@
     ]);
   }
 
+  /* ---------------- 投产清单（纯文本，可直接粘到群里） ---------------- */
+
+  /** 某个版本的投产内容清单（纯文本，不带任何格式标记） */
+  function releaseText(release) {
+    var stt = statusOf(release.status);
+    var items = release.items || [];
+    var lines = [];
+    lines.push(
+      '【' + release.version + '】' +
+      (release.title ? release.title + ' · ' : '') +
+      release.date + ' ' + stt.label + ' · ' + items.length + ' 条内容'
+    );
+    items.forEach(function (it) {
+      var t = typeOf(it.type);
+      lines.push('· ' + t.icon + ' ' + it.title + '（' + (it.dev || '未填写') + '）');
+    });
+    if (release.note) lines.push('说明：' + release.note);
+    return lines.join('\n');
+  }
+
+  /** 复制单个版本的投产清单 */
+  function copyReleaseText(release) {
+    U.copy(releaseText(release)).then(function (ok) {
+      U.toast(
+        ok
+          ? '已复制 ' + release.version + ' 的投产清单（' + (release.items || []).length + ' 条）'
+          : '复制失败，请手动选择文本',
+        ok ? 'success' : 'error'
+      );
+    });
+  }
+
+  /** 复制一批版本的投产清单（每个版本的内容取全量，避免复制出比实际少的内容） */
+  function copyAllReleaseText(list) {
+    if (!list.length) {
+      U.toast('当前没有可复制的版本', 'warn');
+      return;
+    }
+    U.copy(list.map(releaseText).join('\n\n')).then(function (ok) {
+      U.toast(
+        ok ? '已复制 ' + list.length + ' 个版本的投产清单' : '复制失败，请手动选择文本',
+        ok ? 'success' : 'error'
+      );
+    });
+  }
+
+  /* ---------------- 全景视图 ---------------- */
+
+  /** 全景里的单个版本块：标题行 + 紧凑的内容单行列表 */
+  function panoramaVersion(release) {
+    var stt = statusOf(release.status);
+    var items = release.items || [];
+    var box = U.el('div', { class: 'px-4 py-3' });
+
+    box.appendChild(
+      U.el('div', { class: 'flex flex-wrap items-center gap-2' }, [
+        U.el('span', { class: 'num text-[13px] font-bold text-ink', text: release.version }),
+        release.title
+          ? U.el('span', { class: 'truncate text-[11.5px] text-dim', text: release.title })
+          : null,
+        U.el('span', {
+          class: 'badge shrink-0',
+          style: { background: U.alpha(stt.color, 0.16), color: stt.color },
+          text: stt.label,
+        }),
+        U.el('span', { class: 'num text-[11px] text-mute', text: release.date }),
+        U.el('span', {
+          class: 'num rounded-md bg-line/30 px-1.5 text-[10.5px] text-mute',
+          text: items.length + ' 条内容',
+        }),
+        U.el('div', { class: 'flex-1' }),
+        U.el('button', {
+          class: 'btn btn-ghost h-7 px-2 text-[11px]',
+          title: '复制这个版本的投产内容清单（纯文本）',
+          onclick: function () { copyReleaseText(release); },
+        }, ['复制清单']),
+      ])
+    );
+
+    if (!items.length) {
+      box.appendChild(
+        U.el('div', { class: 'mt-1.5 text-[11.5px] text-mute', text: '这个版本还没有登记投产内容' })
+      );
+      return box;
+    }
+
+    var rows = U.el('div', { class: 'mt-2 space-y-0.5' });
+    items.forEach(function (it) {
+      var t = typeOf(it.type);
+      rows.appendChild(
+        U.el('div', {
+          class: 'flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-[11.5px] row-hover',
+          // 备注不单独占列（窄栏会把标题挤没），改为悬停提示
+          title: it.note ? it.title + ' — ' + it.note : '点击编辑这条投产内容',
+          onclick: function () { editItemOf(release, it); },
+        }, [
+          U.el('span', { class: 'w-[14px] shrink-0 text-center', text: t.icon }),
+          U.el('span', { class: 'truncate text-dim', text: it.title }),
+          U.el('div', { class: 'flex-1' }),
+          U.el('span', {
+            class: 'shrink-0 rounded px-1.5 text-[10px]',
+            style: { background: U.alpha(t.color, 0.14), color: t.color },
+            text: t.label,
+          }),
+          U.el('span', {
+            class: 'w-[56px] shrink-0 truncate text-right text-[10.5px] text-mute',
+            text: it.dev || '未填写',
+          }),
+        ])
+      );
+    });
+    box.appendChild(rows);
+    return box;
+  }
+
+  /** 全景视图的内容区：一屏纵览所有版本投了什么内容 */
+  function panoramaBody(shown) {
+    var body = U.el('div', { class: 'divide-y divide-line/40' });
+    if (!shown.length) {
+      body.appendChild(
+        U.el('div', { class: 'flex flex-col items-center justify-center gap-2 py-10 text-center' }, [
+          U.el('div', { class: 'text-2xl opacity-40', text: '🔍' }),
+          U.el('div', { class: 'text-[13px] text-mute', text: '当前筛选条件下没有匹配的版本' }),
+        ])
+      );
+    } else {
+      shown.forEach(function (r) {
+        body.appendChild(panoramaVersion(r));
+      });
+    }
+    return body;
+  }
+
+  /** 全景下所有版本内容的总条数 */
+  function panoramaItemCount(list) {
+    return U.sum(list, function (r) { return (r.items || []).length; });
+  }
+
   function versionCard(release) {
     var stt = statusOf(release.status);
     var items = visibleItems(release);
@@ -644,6 +785,11 @@
           text: items.length + ' 条内容',
         }),
         U.el('div', { class: 'flex-1' }),
+        U.el('button', {
+          class: 'btn btn-ghost h-7 px-2 text-[11px]',
+          title: '复制这个版本的投产内容清单（纯文本，可直接粘到群里）',
+          onclick: function () { copyReleaseText(release); },
+        }, ['复制清单']),
         U.el('button', {
           class: 'btn btn-ghost btn-icon h-7 w-7 text-[11px]',
           title: '复制为新版本',
@@ -783,6 +929,27 @@
       })
     );
 
+    toolbar.appendChild(
+      U.el('div', { class: 'flex items-center gap-1 rounded-lg border border-line/60 p-0.5' }, [
+        U.el('button', {
+          class: 'chip ' + (viewMode === 'cards' ? 'chip-active' : ''),
+          title: '逐个版本展开卡片',
+          onclick: function () {
+            viewMode = 'cards';
+            global.OpsDesk.App.render();
+          },
+        }, ['卡片']),
+        U.el('button', {
+          class: 'chip ' + (viewMode === 'panorama' ? 'chip-active' : ''),
+          title: '一屏纵览所有版本投产了什么',
+          onclick: function () {
+            viewMode = 'panorama';
+            global.OpsDesk.App.render();
+          },
+        }, ['全景']),
+      ])
+    );
+
     toolbar.appendChild(U.el('div', { class: 'flex-1' }));
     toolbar.appendChild(
       U.el('button', {
@@ -838,14 +1005,27 @@
     }
     distPanel.appendChild(distBody);
 
-    /* ---- 版本列表 ---- */
+    /* ---- 版本列表（卡片视图 / 全景视图） ---- */
+    var isPanorama = viewMode === 'panorama';
+    var hasFilter = filter.status !== 'all' || filter.type !== 'all' || !!filter.keyword;
     var listPanel = U.el('div', { class: 'panel' });
     listPanel.appendChild(
       U.el('div', { class: 'panel-head' }, [
-        U.el('div', { class: 'panel-title', text: '版本台账' }),
+        U.el('div', { class: 'panel-title', text: isPanorama ? '投产全景' : '版本台账' }),
         U.el('div', { class: 'flex items-center gap-2 text-[11px] text-mute' }, [
-          U.el('span', { text: shown.length + ' / ' + list.length + ' 个版本' }),
-          filter.status !== 'all' || filter.type !== 'all' || filter.keyword
+          U.el('span', {
+            text: isPanorama
+              ? shown.length + ' / ' + list.length + ' 个版本 · ' + panoramaItemCount(shown) + ' 条内容'
+              : shown.length + ' / ' + list.length + ' 个版本',
+          }),
+          isPanorama
+            ? U.el('button', {
+                class: 'chip chip-active',
+                title: '把所有版本的投产内容复制为纯文本',
+                onclick: function () { copyAllReleaseText(shown); },
+              }, ['复制全部'])
+            : null,
+          hasFilter
             ? U.el('button', {
                 class: 'chip chip-active',
                 onclick: function () {
@@ -859,6 +1039,31 @@
         ]),
       ])
     );
+
+    if (isPanorama) {
+      listPanel.appendChild(panoramaBody(shown));
+      root.innerHTML = '';
+      root.appendChild(
+        U.el('div', { class: 'space-y-4 animate-fade-up' }, [
+          U.el('div', { class: 'flex flex-wrap items-center gap-2' }, [
+            U.el('div', {}, [
+              U.el('h2', { class: 'text-[15px] font-bold text-ink', text: '版本投产' }),
+              U.el('div', {
+                class: 'mt-0.5 text-[11.5px] text-mute',
+                text: '全景视图：一屏看清每个版本投了什么内容，可一键复制整份清单',
+              }),
+            ]),
+          ]),
+          statStrip,
+          toolbar,
+          U.el('div', { class: 'auto-cols auto-cols-wide' }, [
+            U.el('div', { class: 'space-y-4' }, [listPanel]),
+            U.el('div', { class: 'space-y-4' }, [distPanel]),
+          ]),
+        ])
+      );
+      return;
+    }
 
     var listBody = U.el('div', { class: 'space-y-3 px-4 py-3' });
     if (!shown.length) {
@@ -926,5 +1131,16 @@
     copyRelease: copyRelease,
     removeRelease: removeRelease,
     filter: filter,
+    /** 视图模式：cards | panorama */
+    get viewMode() { return viewMode; },
+    setViewMode: function (m) {
+      viewMode = m === 'panorama' ? 'panorama' : 'cards';
+    },
+    /** 某个版本的投产内容清单（纯文本） */
+    releaseText: releaseText,
+    /** 复制单个版本的投产清单 */
+    copyReleaseText: copyReleaseText,
+    /** 复制一批版本的投产清单 */
+    copyAllReleaseText: copyAllReleaseText,
   };
 })(window);

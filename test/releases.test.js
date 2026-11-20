@@ -523,3 +523,95 @@ test('版本投产：导出备份应包含版本数据', async () => {
     env.cleanup();
   }
 });
+
+/* ============================================================
+   全景视图与投产清单：一屏看清某个版本投了什么内容
+   ============================================================ */
+
+test('版本投产：全景视图应列出所有版本的投产内容', async () => {
+  const env = await createSeededEnv();
+  try {
+    env.OpsDesk.App.go('releases');
+    env.Releases.setViewMode('panorama');
+    env.Releases.render(env.document.getElementById('view-root'));
+    const root = env.document.getElementById('view-root');
+    assert.ok(root.textContent.includes('投产全景'), '缺少全景视图标题');
+
+    // 每个版本及其投产内容都应出现在全景里
+    assert.ok(env.Store.state.releases.length > 0, '演示数据缺少版本');
+    env.Store.state.releases.forEach((r) => {
+      assert.ok(root.textContent.includes(r.version), `全景缺少版本「${r.version}」`);
+      (r.items || []).forEach((it) => {
+        assert.ok(root.textContent.includes(it.title), `全景缺少投产内容「${it.title}」`);
+      });
+    });
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('版本投产：投产清单应为纯文本且包含版本号与每条内容', async () => {
+  const env = await createSeededEnv();
+  try {
+    const r = env.Store.state.releases[0];
+    const text = env.Releases.releaseText(r);
+    assert.ok(text.includes(r.version), '清单缺少版本号');
+    assert.ok(!/^[-#]/m.test(text), '清单不应带 Markdown 标记');
+    assert.ok(!text.includes('##'), '清单不应带标题井号');
+    (r.items || []).forEach((it) => {
+      assert.ok(text.includes(it.title), `清单缺少投产内容「${it.title}」`);
+      assert.ok(text.includes(it.dev || '未填写'), '清单缺少开发人');
+    });
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('版本投产：视图切换应能在卡片与全景之间来回', async () => {
+  const env = await createSeededEnv();
+  try {
+    env.OpsDesk.App.go('releases');
+    env.Releases.render(env.document.getElementById('view-root'));
+    const root = env.document.getElementById('view-root');
+
+    const toPanorama = Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === '全景');
+    assert.ok(toPanorama, '缺少全景切换按钮');
+    toPanorama.click();
+    assert.equal(env.Releases.viewMode, 'panorama', '未切到全景视图');
+    assert.ok(root.textContent.includes('投产全景'), '全景视图未渲染');
+
+    const toCards = Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === '卡片');
+    assert.ok(toCards, '缺少卡片切换按钮');
+    toCards.click();
+    assert.equal(env.Releases.viewMode, 'cards', '未切回卡片视图');
+    assert.ok(root.textContent.includes('版本台账'), '卡片视图未渲染');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('版本投产：卡片视图应提供复制清单按钮', async () => {
+  const env = await createSeededEnv();
+  try {
+    env.OpsDesk.App.go('releases');
+    env.Releases.setViewMode('cards');
+    env.Releases.render(env.document.getElementById('view-root'));
+    const root = env.document.getElementById('view-root');
+    const btn = Array.from(root.querySelectorAll('button')).find((b) => /复制清单/.test(b.textContent));
+    assert.ok(btn, '版本卡片缺少「复制清单」按钮');
+
+    btn.click();
+    // 剪贴板写入是异步的，等回调跑完再读，否则读到的是旧值
+    await new Promise((r) => setTimeout(r, 50));
+    const buf = await env.window.navigator.clipboard.readText();
+    assert.ok(buf.length > 0, '复制清单后剪贴板为空');
+    // 卡片列表按版本倒序排列，点击的是其中某个版本
+    const versions = env.Store.state.releases.map((r) => r.version);
+    assert.ok(
+      versions.some((v) => buf.includes(v)),
+      `清单缺少版本号：${buf}`
+    );
+  } finally {
+    env.cleanup();
+  }
+});
