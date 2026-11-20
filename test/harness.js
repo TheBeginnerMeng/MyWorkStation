@@ -39,6 +39,7 @@ function createEnv(opts = {}) {
   const html = `<!DOCTYPE html><html data-theme="dark"><head></head>
   <body data-opsdesk-manual="1">
     <div id="nav"></div>
+    <div id="app-version"></div>
     <div id="view-root"></div>
     <div id="main-scroll"></div>
     <div id="side-stats"></div>

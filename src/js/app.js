@@ -812,6 +812,13 @@
     els.saveText = U.$('#save-text');
     els.themeBtn = U.$('#theme-toggle');
 
+    /* 版本号：左上角显示，方便确认「装的是哪一版」 */
+    var versionTag = U.$('#app-version');
+    if (versionTag) {
+      versionTag.textContent = U.APP_VERSION;
+      versionTag.title = 'OpsDesk ' + U.APP_VERSION;
+    }
+
     buildNav();
     bindShortcuts();
 

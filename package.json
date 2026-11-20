@@ -7,6 +7,7 @@
     "build:css": "tailwindcss -i ./src/input.css -o ./assets/css/app.css --minify",
     "watch:css": "tailwindcss -i ./src/input.css -o ./assets/css/app.css --watch",
     "serve": "python3 serve.py 5173",
+    "pack": "python3 tools/pack.py",
     "test": "node --test \"test/*.test.js\"",
     "test:watch": "node --test --watch \"test/*.test.js\""
   },

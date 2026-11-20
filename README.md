@@ -44,6 +44,23 @@ npm run build:css    # 产物写入 assets/css/app.css
 npm run watch:css    # 开发时自动编译
 ```
 
+### 打包便携包（带版本号）
+
+```bash
+npm run pack         # 等价于 python3 tools/pack.py
+```
+
+产物写到 `dist/`，文件名自带版本号与日期：
+
+```
+dist/OpsDesk-v17-便携包-麒麟ARM-20261120.zip
+```
+
+- **版本号唯一来源**是 `src/js/utils.js` 里的 `U.APP_VERSION`；改版本只需改这一行，
+  界面左上角显示的版本号与包名会自动跟着变
+- 打包脚本会校验：非 ASCII 文件名写 UTF-8 标记、脚本权限 755、**数据文件不进包**
+- 打包产物在 `dist/`，已被 `.gitignore` 排除，不入库
+
 ### 部署到其他电脑
 
 见 **[部署说明.md](./部署说明.md)**：程序文件直接拷贝，数据用左栏「导出备份 / 导入备份」迁移。
@@ -63,6 +80,7 @@ myWorkStation/
 ├── OpsDesk.desktop             # Linux/麒麟：桌面快捷方式
 ├── 部署说明.md                  # 换电脑部署 / 数据迁移 / 国产系统指南
 ├── package.json
+├── tools/pack.py                # 便携包打包脚本（读版本号 → dist/OpsDesk-v17-….zip）
 ├── tailwind.config.js          # 主题令牌（颜色/字体/动效）
 ├── assets/css/app.css          # 编译产物（已提交，离线可用）
 ├── test/                       # 单元测试（node:test + jsdom）
@@ -341,7 +359,8 @@ myWorkStation/
 
 ```bash
 npm install          # 安装测试依赖：jsdom、fake-indexeddb
-npm test             # 运行全部测试（262 项，约 5s）
+npm test             # 运行全部测试（264 项，约 5s）
+npm run pack         # 打包便携包到 dist/（文件名带版本号）
 npm run test:watch   # 监听模式
 ```
 

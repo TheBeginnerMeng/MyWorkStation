@@ -416,3 +416,31 @@ test('外壳：切换视图后不应因订阅重复渲染', async () => {
     env.cleanup();
   }
 });
+
+test('外壳：左上角应显示当前版本号', async () => {
+  const env = await createSeededEnv();
+  try {
+    const tag = env.document.getElementById('app-version');
+    assert.ok(tag, '缺少版本号元素');
+    assert.equal(tag.textContent, env.Utils.APP_VERSION, '界面版本号与 U.APP_VERSION 不一致');
+    assert.ok(/^v\d+(\.\d+)*$/.test(env.Utils.APP_VERSION), `版本号格式应为 v+数字，实际 ${env.Utils.APP_VERSION}`);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('外壳：打包脚本应能从 utils.js 读到同一个版本号', async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const env = await createSeededEnv();
+  try {
+    const pack = fs.readFileSync(path.join(__dirname, '..', 'tools', 'pack.py'), 'utf8');
+    assert.ok(/U\.APP_VERSION/.test(pack), '打包脚本应从 utils.js 读版本号');
+    const utils = fs.readFileSync(path.join(__dirname, '..', 'src', 'js', 'utils.js'), 'utf8');
+    const m = utils.match(/U\.APP_VERSION\s*=\s*'([^']+)'/);
+    assert.ok(m, 'utils.js 里应能解析出版本号');
+    assert.equal(m[1], env.Utils.APP_VERSION, '打包脚本读到的版本与运行中的不一致');
+  } finally {
+    env.cleanup();
+  }
+});
