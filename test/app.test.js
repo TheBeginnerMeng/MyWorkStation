@@ -23,7 +23,7 @@ test('外壳：视图路由应切换并更新导航激活态', async () => {
   const env = await createSeededEnv();
   try {
     const { App } = env.OpsDesk;
-    ['tasks', 'incidents', 'timelog', 'releases', 'queries', 'briefing', 'dashboard'].forEach((v) => {
+    ['tasks', 'incidents', 'timelog', 'releases', 'queries', 'briefing', 'vault', 'dashboard'].forEach((v) => {
       App.go(v);
       assert.equal(App.activeView, v, `路由未切换到 ${v}`);
       const nav = env.document.querySelector(`.nav-item[data-view="${v}"]`);
@@ -34,14 +34,14 @@ test('外壳：视图路由应切换并更新导航激活态', async () => {
   }
 });
 
-test('外壳：导航项应覆盖全部七个视图', async () => {
+test('外壳：导航项应覆盖全部八个视图', async () => {
   const env = await createSeededEnv();
   try {
     env.OpsDesk.App.go('dashboard');
     const items = env.document.querySelectorAll('.nav-item[data-view]');
-    assert.equal(items.length, 7, '导航项数量不符');
+    assert.equal(items.length, 8, '导航项数量不符');
     const views = Array.from(items).map((i) => i.dataset.view);
-    assert.deepEqual(views, ['dashboard', 'tasks', 'incidents', 'timelog', 'releases', 'queries', 'briefing']);
+    assert.deepEqual(views, ['dashboard', 'tasks', 'incidents', 'timelog', 'releases', 'queries', 'briefing', 'vault']);
   } finally {
     env.cleanup();
   }
@@ -63,6 +63,8 @@ test('外壳：数字键快捷键应切换视图', async () => {
     assert.equal(env.OpsDesk.App.activeView, 'queries', '按 6 未切到取数登记视图');
     key(env, '7');
     assert.equal(env.OpsDesk.App.activeView, 'briefing', '按 7 未切到简报视图');
+    key(env, '8');
+    assert.equal(env.OpsDesk.App.activeView, 'vault', '按 8 未切到密码箱视图');
     key(env, '1');
     assert.equal(env.OpsDesk.App.activeView, 'dashboard', '按 1 未切回总览');
   } finally {

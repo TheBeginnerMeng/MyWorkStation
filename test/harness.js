@@ -25,6 +25,7 @@ const SCRIPTS = [
   'timelog.js',
   'releases.js',
   'queries.js',
+  'vault.js',
   'briefing.js',
   'dashboard.js',
   'rightpanel.js',
@@ -100,6 +101,20 @@ function createEnv(opts = {}) {
   win.URL.revokeObjectURL = () => {};
   win.HTMLElement.prototype.scrollIntoView = function () {};
 
+  // ---- Web Crypto / 文本编码 ----
+  // jsdom 不带 crypto.subtle，也没有 TextEncoder/TextDecoder，
+  // 密码箱（PBKDF2 + AES-GCM）没法跑。注入 Node 的实现，
+  // 这样测试里验证的就是真实的加解密行为，不是假实现。
+  const nodeCrypto = require('crypto');
+  Object.defineProperty(win, 'crypto', {
+    value: nodeCrypto.webcrypto,
+    configurable: true,
+    writable: true,
+  });
+  const { TextEncoder, TextDecoder } = require('util');
+  win.TextEncoder = TextEncoder;
+  win.TextDecoder = TextDecoder;
+
   // ---- 收集定时器，测试结束时统一清理 ----
   const timers = new Set();
   const origSetInterval = win.setInterval.bind(win);
@@ -162,6 +177,7 @@ function createEnv(opts = {}) {
     TimeLog: win.OpsDesk.TimeLog,
     Releases: win.OpsDesk.Releases,
     Queries: win.OpsDesk.Queries,
+    Vault: win.OpsDesk.Vault,
     Briefing: win.OpsDesk.Briefing,
     Dashboard: win.OpsDesk.Dashboard,
     /** 清理环境（IndexedDB 连接 + 定时器） */

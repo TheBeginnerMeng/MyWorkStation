@@ -6,6 +6,23 @@
 
   var U = global.OpsDesk.Utils;
 
+  /* ---------------- 账号密码箱：密文块 ----------------
+     密码箱在 state 里只是一个密文块（enc/salt/iv + 条数 + 时间戳）。
+     这里只做搬运与校验：字段不全的块直接判为无效，宁可没有，
+     也不能存半截数据 —— 半截密文解不开，等于把用户的密码锁死。 */
+
+  function normalizeVault(v) {
+    if (!v || typeof v !== 'object') return null;
+    if (!v.enc || !v.salt || !v.iv) return null;
+    return {
+      enc: String(v.enc),
+      salt: String(v.salt),
+      iv: String(v.iv),
+      count: Number(v.count) || 0,
+      updatedAt: v.updatedAt || Date.now(),
+    };
+  }
+
   /* ---------------- 常量字典 ---------------- */
 
   var DICT = {
@@ -537,7 +554,11 @@
       timeLogs: [],
       releases: [],
       queries: [],
+      /* 账号密码箱：只存密文块，没有就保持 null，不自动创建空箱 */
+      vault: null,
     };
+
+    out.vault = normalizeVault(s.vault);
 
     var projIds = {};
     (Array.isArray(s.projects) ? s.projects : []).forEach(function (p, i) {
@@ -871,6 +892,8 @@
       timeLogs: [],
       releases: [],
       queries: [],
+      /* 密码箱不是演示数据，清演示数据时必须留着 */
+      vault: normalizeVault(s.vault),
     };
 
     (Array.isArray(s.projects) ? s.projects : []).forEach(function (p) {
@@ -927,6 +950,8 @@
       timeLogs: [],
       releases: [],
       queries: [],
+      /* 新建的空工作台没有密码箱 */
+      vault: null,
     };
   }
 
@@ -1016,7 +1041,18 @@
       timeLogs: mergeList(base.timeLogs, add.timeLogs),
       releases: mergeList(base.releases, add.releases),
       queries: mergeList(base.queries, add.queries),
+      /* 密码箱：两个密文块的盐不同，没法合并成一块。
+         只能二选一 —— 取更新时间更晚的那个（合并后新加的记录会更新 updatedAt）。
+         只有一个有密码箱时就用它。 */
+      vault: mergeVault(base.vault, add.vault),
     };
+  }
+
+  /** 合并两个密文块：取较新的一个 */
+  function mergeVault(a, b) {
+    if (!a) return b || null;
+    if (!b) return a;
+    return (b.updatedAt || 0) > (a.updatedAt || 0) ? b : a;
   }
 
   global.OpsDesk = global.OpsDesk || {};

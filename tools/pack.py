@@ -10,7 +10,7 @@ OpsDesk 便携包打包脚本（麒麟 / ARM 办公电脑用）
 做了什么：
 1. 从 src/js/utils.js 读版本号（U.APP_VERSION，唯一来源）
 2. 按白名单规则收集程序文件（排除 .git / node_modules / 数据文件等）
-3. 打出「OpsDesk-v17-便携包-麒麟ARM-YYYYMMDD.zip」
+3. 打出「OpsDesk-<版本号>-便携包-麒麟ARM-YYYYMMDD.zip」
    - 非 ASCII 文件名写 UTF-8 标记（flag bit 11），部分精简发行版的
      解压工具不会把中文名改乱
    - 脚本类文件保留 755 权限（解压后可直接双击运行）
@@ -40,7 +40,7 @@ DATA_PREFIXES = ('opsdesk-data', 'opsdesk-backup', 'opsdesk-snapshot', 'opsdesk-
 
 
 def read_version():
-    """从 utils.js 读版本号：U.APP_VERSION = 'v17'"""
+    """从 utils.js 读版本号：U.APP_VERSION（唯一来源）"""
     path = os.path.join(ROOT, 'src', 'js', 'utils.js')
     with open(path, encoding='utf-8') as f:
         src = f.read()

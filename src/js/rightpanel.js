@@ -107,6 +107,26 @@
         return md4;
       }
 
+      case 'vault': {
+        var V = global.OpsDesk.Vault;
+        var mdv = ['### 账号密码箱', ''];
+        if (!V || !V.hasVault()) {
+          mdv.push('- 尚未创建密码箱');
+          mdv.push('- 主密码由你自己设定，**不会被保存，也无法找回**');
+        } else if (!V.isUnlocked()) {
+          mdv.push('- 状态：**已锁定**');
+          mdv.push('- 密文条目 **' + (s.vault.count || 0) + '** 条');
+          mdv.push('- 解锁后明文只存在内存，锁定即消失');
+        } else {
+          mdv.push('- 状态：**已解锁**');
+          mdv.push('- 密文条目 **' + (s.vault.count || 0) + '** 条');
+          mdv.push('- 落盘内容只有密文（PBKDF2 + AES-256-GCM）');
+        }
+        mdv.push('');
+        mdv.push('> 15 分钟无操作会自动锁定 · 主密码不保存，忘了就解不开');
+        return mdv.join('\n');
+      }
+
       default: {
         var md5 = ['### 今日速览', ''];
         md5.push('- 任务完成 **' + st.todayTaskDone + '/' + st.todayTaskTotal + '**（' + st.todayTaskRate + '%）');

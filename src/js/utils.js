@@ -10,9 +10,9 @@
      全应用唯一的版本来源：
      - 界面左上角显示它（装的是哪一版，一眼可见）
      - 打包脚本 tools/pack.py 从这里读版本号，
-       生成「OpsDesk-v17-便携包-麒麟ARM-YYYYMMDD.zip」
+       生成「OpsDesk-v18-便携包-麒麟ARM-YYYYMMDD.zip」
      改版本只需要改这一行。 */
-  U.APP_VERSION = 'v17';
+  U.APP_VERSION = 'v18';
 
   /* ---------------- DOM ---------------- */
 

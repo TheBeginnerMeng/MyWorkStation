@@ -16,6 +16,7 @@
     { key: 'releases', label: '版本投产', icon: '⧉', shortcut: '5' },
     { key: 'queries', label: '取数登记', icon: '⊞', shortcut: '6' },
     { key: 'briefing', label: '晨会汇报', icon: '✦', shortcut: '7' },
+    { key: 'vault', label: '账号密码箱', icon: '🔑', shortcut: '8' },
   ];
 
   var activeView = 'dashboard';
@@ -51,6 +52,7 @@
     releases: function (root) { global.OpsDesk.Releases.render(root); },
     queries: function (root) { global.OpsDesk.Queries.render(root); },
     briefing: function (root) { global.OpsDesk.Briefing.render(root); },
+    vault: function (root) { global.OpsDesk.Vault.render(root); },
   };
 
   function go(view) {
@@ -657,7 +659,7 @@
 
   function showShortcuts() {
     var rows = [
-      ['1 / 2 / 3 / 4 / 5 / 6 / 7', '快速切换视图'],
+      ['1 / 2 / 3 / 4 / 5 / 6 / 7 / 8', '快速切换视图'],
       ['N', '新建任务'],
       ['I', '录入生产问题'],
       ['T', '记录时间段'],
@@ -746,7 +748,7 @@
 
       if (typing) return;
 
-      var map = { 1: 'dashboard', 2: 'tasks', 3: 'incidents', 4: 'timelog', 5: 'releases', 6: 'queries', 7: 'briefing' };
+      var map = { 1: 'dashboard', 2: 'tasks', 3: 'incidents', 4: 'timelog', 5: 'releases', 6: 'queries', 7: 'briefing', 8: 'vault' };
       if (map[e.key]) {
         e.preventDefault();
         go(map[e.key]);
