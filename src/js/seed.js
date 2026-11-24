@@ -7,16 +7,15 @@
   var U = global.OpsDesk.Utils;
 
   /* ---------------- 账号密码箱：密文块 ----------------
-     密码箱在 state 里只是一个密文块（enc/salt/iv + 条数 + 时间戳）。
+     密码箱在 state 里只是一个密文块（enc/iv + 条数 + 时间戳）。
      这里只做搬运与校验：字段不全的块直接判为无效，宁可没有，
      也不能存半截数据 —— 半截密文解不开，等于把用户的密码锁死。 */
 
   function normalizeVault(v) {
     if (!v || typeof v !== 'object') return null;
-    if (!v.enc || !v.salt || !v.iv) return null;
+    if (!v.enc || !v.iv) return null;
     return {
       enc: String(v.enc),
-      salt: String(v.salt),
       iv: String(v.iv),
       count: Number(v.count) || 0,
       updatedAt: v.updatedAt || Date.now(),

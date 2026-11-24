@@ -1,5 +1,5 @@
 /* ============================================================
-   账号密码箱测试：加密落盘、解锁锁定、增删改查、搜索复制
+   账号密码箱测试：落盘无明文、增删改查、搜索复制、导入导出往返
 
    这一组用例最要紧的一条：
    **账号密码的明文，绝不能出现在 state / localStorage / 备份 JSON 里。**
@@ -8,26 +8,26 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { createSeededEnv, rawLS } = require('./harness');
+const { createEnv, createSeededEnv, rawLS } = require('./harness');
 
-const MASTER = 'office-master-2026';
 const SECRET = 'Str0ng-P@ssw0rd!';
 const USER = 'ops_admin';
 
-/** 建一个已经解锁、并且放了一条记录的密码箱 */
+const RECORD = {
+  title: '堡垒机 · 运维账号',
+  username: USER,
+  password: SECRET,
+  url: 'https://bastion.example.com',
+  category: '堡垒机 / VPN',
+  note: '生产跳板机',
+  star: true,
+};
+
+/** 建一个已经放了一条记录的密码箱 */
 async function vaultWithOneRecord() {
   const env = await createSeededEnv();
   try {
-    await env.Vault.setup(MASTER);
-    await env.Vault.addRecord({
-      title: '堡垒机 · 运维账号',
-      username: USER,
-      password: SECRET,
-      url: 'https://bastion.example.com',
-      category: '堡垒机 / VPN',
-      note: '生产跳板机',
-      star: true,
-    });
+    await env.Vault.addRecord(Object.assign({}, RECORD));
   } catch (e) {
     // 失败也必须清理：jsdom 窗口与定时器残留会让 node --test 进程退不出去
     env.cleanup();
@@ -38,23 +38,33 @@ async function vaultWithOneRecord() {
 
 /* ---------------- 基本形态 ---------------- */
 
-test('密码箱：初始状态没有密码箱，也不需要密码箱', async () => {
+test('密码箱：初始就是空的，不需要任何建箱步骤', async () => {
   const env = await createSeededEnv();
   try {
-    assert.equal(env.Vault.hasVault(), false, '不该凭空有密码箱');
-    assert.equal(env.Vault.isUnlocked(), false, '不该凭空是解锁态');
-    assert.equal(env.Store.state.vault, null, 'state 里不该有 vault 块');
+    await env.Vault.ready();
+    assert.equal(env.Vault.count(), 0, '初始应为空箱');
+    assert.equal(env.Vault.query().length, 0);
   } finally {
     env.cleanup();
   }
 });
 
-test('密码箱：创建后 state 里只有密文块，没有明文', async () => {
+test('密码箱：第一次用直接加记录就能存下来', async () => {
+  const env = await createSeededEnv();
+  try {
+    await env.Vault.addRecord(Object.assign({}, RECORD));
+    assert.equal(env.Vault.count(), 1);
+    assert.ok(env.Store.state.vault && env.Store.state.vault.enc, '应写入密文块');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('密码箱：state 里只有密文块，没有明文', async () => {
   const env = await vaultWithOneRecord();
   try {
     const blob = env.Store.state.vault;
     assert.ok(blob && blob.enc, '应写入密文块');
-    assert.ok(blob.salt, '应有 salt');
     assert.ok(blob.iv, '应有 iv');
     assert.equal(blob.count, 1, '应记录条数');
     assert.ok(!JSON.stringify(blob).includes(SECRET), '密文块里不能出现明文密码');
@@ -78,60 +88,39 @@ test('密码箱：落盘的 localStorage 里没有明文密码', async () => {
   }
 });
 
-/* ---------------- 解锁 / 锁定 ---------------- */
+/* ---------------- 读取 ---------------- */
 
-test('密码箱：主密码不对时解锁失败，且不会解出半截数据', async () => {
+test('密码箱：重新打开页面能从密文里读回记录', async () => {
   const env = await vaultWithOneRecord();
   try {
-    await env.Vault.lock();
-    assert.equal(env.Vault.isUnlocked(), false, '锁定后应为未解锁');
-    await assert.rejects(
-      () => env.Vault.unlock('wrong-password'),
-      '错误主密码必须 reject'
-    );
-    assert.equal(env.Vault.isUnlocked(), false, '解锁失败后仍是锁定态');
+    // 模拟重启：换一份 state，重新读
+    await env.Vault.reload();
+    assert.equal(env.Vault.count(), 1, '重读后应有 1 条');
+    assert.equal(env.Vault.query()[0].password, SECRET, '密码应能正确解开');
   } finally {
     env.cleanup();
   }
 });
 
-test('密码箱：正确主密码可以解锁并拿到记录', async () => {
+test('密码箱：密文被篡改后读不出来，且不会覆盖原数据', async () => {
   const env = await vaultWithOneRecord();
   try {
-    await env.Vault.lock();
-    const records = await env.Vault.unlock(MASTER);
-    assert.equal(env.Vault.isUnlocked(), true);
-    assert.equal(records.length, 1);
-    assert.equal(records[0].title, '堡垒机 · 运维账号');
-    assert.equal(records[0].password, SECRET);
-  } finally {
-    env.cleanup();
-  }
-});
-
-test('密码箱：锁定后内存里不再留有明文', async () => {
-  const env = await vaultWithOneRecord();
-  try {
-    await env.Vault.lock();
-    assert.equal(env.Vault.isUnlocked(), false);
-    // 锁定后再查，应当查不到任何记录
-    assert.equal(env.Vault.query().length, 0, '锁定后不该还能查到记录');
-  } finally {
-    env.cleanup();
-  }
-});
-
-test('密码箱：密文被篡改后解不开（GCM 完整性校验）', async () => {
-  const env = await vaultWithOneRecord();
-  try {
-    await env.Vault.lock();
-    const blob = env.Store.state.vault;
-    const raw = Buffer.from(blob.enc, 'base64');
+    const before = env.Store.state.vault.enc;
+    const raw = Buffer.from(before, 'base64');
     raw[0] = raw[0] ^ 0xff; // 改掉密文第一个字节
     env.Store.mutate(function (s) {
-      s.vault = Object.assign({}, blob, { enc: raw.toString('base64') });
+      s.vault = Object.assign({}, env.Store.state.vault, { enc: raw.toString('base64') });
     }, 'test:corrupt');
-    await assert.rejects(() => env.Vault.unlock(MASTER), '被篡改的密文必须解不开');
+
+    await env.Vault.reload();
+    assert.equal(env.Vault.count(), 0, '解不开就当没有记录');
+
+    // 关键：不能拿空箱把原密文覆盖掉
+    await assert.rejects(
+      () => env.Vault.addRecord({ title: 'x', username: '', password: '', url: '', category: '', note: '', star: false }),
+      '解不开时必须拒绝保存'
+    );
+    assert.equal(env.Store.state.vault.enc, raw.toString('base64'), '原密文不该被覆盖');
   } finally {
     env.cleanup();
   }
@@ -171,7 +160,7 @@ test('密码箱：删除不存在的记录不会出错', async () => {
   const env = await vaultWithOneRecord();
   try {
     await env.Vault.removeRecord('pw_not_exist');
-    assert.equal(env.Vault.query().length, 1, '记录数不应变化');
+    assert.equal(env.Vault.count(), 1, '记录数不应变化');
   } finally {
     env.cleanup();
   }
@@ -249,18 +238,6 @@ test('密码箱：一键复制把密码写进剪贴板', async () => {
   }
 });
 
-test('密码箱：复制按钮走的是模块内的复制逻辑', async () => {
-  const env = await vaultWithOneRecord();
-  try {
-    // 复制按钮内部调用的是 copyText -> U.copy，这里直接验证剪贴板通道可用
-    await env.Utils.copy('probe');
-    const clip = await env.window.navigator.clipboard.readText();
-    assert.equal(clip, 'probe');
-  } finally {
-    env.cleanup();
-  }
-});
-
 /* ---------------- 密文形态 ---------------- */
 
 test('密码箱：每次保存都换新的 IV，密文不重复', async () => {
@@ -281,18 +258,6 @@ test('密码箱：每次保存都换新的 IV，密文不重复', async () => {
     const enc2 = env.Store.state.vault.enc;
     assert.notEqual(iv1, iv2, 'IV 必须换新');
     assert.notEqual(enc1, enc2, '密文必须换新');
-    assert.equal(env.Store.state.vault.salt, env.Store.state.vault.salt, 'salt 保持不变');
-  } finally {
-    env.cleanup();
-  }
-});
-
-test('密码箱：salt 在同一个箱子里保持不变（换 IV 不换 salt）', async () => {
-  const env = await vaultWithOneRecord();
-  try {
-    const salt = env.Store.state.vault.salt;
-    await env.Vault.toggleStar(env.Vault.query()[0].id);
-    assert.equal(env.Store.state.vault.salt, salt, 'salt 不应变化');
   } finally {
     env.cleanup();
   }
@@ -316,7 +281,7 @@ test('密码箱：字段不全的密文块会被判为无效', async () => {
   try {
     const norm = env.Seed.normalize({ vault: { enc: 'AAA', salt: 'BBB' } });
     assert.equal(norm.vault, null, '缺 iv 的块应判无效');
-    const norm2 = env.Seed.normalize({ vault: { enc: 'AAA', salt: 'BBB', iv: 'CCC', count: 3 } });
+    const norm2 = env.Seed.normalize({ vault: { enc: 'AAA', iv: 'CCC', count: 3 } });
     assert.ok(norm2.vault, '字段齐全应保留');
     assert.equal(norm2.vault.count, 3);
   } finally {
@@ -334,22 +299,28 @@ test('密码箱：清演示数据不会把密码箱清掉', async () => {
   }
 });
 
-test('密码箱：导出再导入，密文块跟着走且仍能解锁', async () => {
+test('密码箱：导出再导入，密文块跟着走且仍能读出记录', async () => {
   const env = await vaultWithOneRecord();
   try {
     // 模拟导出：整份 state 序列化
     const exported = JSON.parse(JSON.stringify(env.Store.state));
-    // 模拟覆盖导入
-    const reimported = env.Seed.normalize(exported);
-    assert.ok(reimported.vault && reimported.vault.enc, '导入后应带回密文块');
     assert.ok(!JSON.stringify(exported).includes(SECRET), '导出内容里不能有明文密码');
 
-    // 换成导入后的 state 再解锁
-    env.Store.replaceWith(reimported);
-    await env.Vault.lock();
-    const records = await env.Vault.unlock(MASTER);
-    assert.equal(records.length, 1, '导入后仍应能解锁出记录');
-    assert.equal(records[0].password, SECRET);
+    // 模拟覆盖导入：换一份全新的环境，把导出的状态写进去再启动
+    const env2 = createEnv();
+    try {
+      const at = Date.now();
+      env2.window.localStorage.setItem('opsdesk:state:v1', JSON.stringify(exported));
+      env2.window.localStorage.setItem('opsdesk:meta:v1', JSON.stringify({ updatedAt: at }));
+      env2.OpsDesk.App.boot();
+      await env2.OpsDesk.App.ready;
+      await env2.Vault.ready();
+
+      assert.equal(env2.Vault.count(), 1, '导入后应能读出记录');
+      assert.equal(env2.Vault.query()[0].password, SECRET, '密码应能正确解开');
+    } finally {
+      env2.cleanup();
+    }
   } finally {
     env.cleanup();
   }
@@ -371,41 +342,19 @@ test('密码箱：合并导入时两个密文块取较新的那个', async () =>
   }
 });
 
-/* ---------------- 自动上锁 ---------------- */
-
-test('密码箱：空闲超过 15 分钟会自动上锁', async () => {
+test('密码箱：导入后内存里的记录会跟着刷新', async () => {
   const env = await vaultWithOneRecord();
-  // vault.js 跑在 jsdom 窗口上下文里，Date 指的是 window.Date，不是 Node 的全局 Date
-  const realNow = env.window.Date.now;
   try {
-    // 把时间往前拨 16 分钟，再触发一次空闲检查
-    env.window.Date.now = function () {
-      return realNow.call(env.window.Date) + 16 * 60 * 1000;
-    };
-    const locked = env.Vault.checkIdle();
-    env.window.Date.now = realNow;
-    assert.equal(locked, true, '应触发自动上锁');
-    assert.equal(env.Vault.isUnlocked(), false, '上锁后应处于锁定态');
-    assert.equal(env.Vault.query().length, 0, '上锁后内存里不该留记录');
+    assert.equal(env.Vault.count(), 1);
+    // 模拟覆盖导入：换掉整份数据
+    const other = env.Seed.normalize(env.Store.state);
+    other.vault.enc = 'SOMETHINGELSE';
+    env.Store.replaceWith(other);
+    await new Promise((r) => setTimeout(r, 50));
+    await env.Vault.ready();
+    // 换不出内容就当空箱，但绝不能还留着旧的记录
+    assert.equal(env.Vault.count(), 0, '导入后不应再显示旧记录');
   } finally {
-    env.window.Date.now = realNow;
-    env.cleanup();
-  }
-});
-
-test('密码箱：还没到 15 分钟不会自动上锁', async () => {
-  const env = await vaultWithOneRecord();
-  const realNow = env.window.Date.now;
-  try {
-    env.window.Date.now = function () {
-      return realNow.call(env.window.Date) + 5 * 60 * 1000;
-    };
-    const locked = env.Vault.checkIdle();
-    env.window.Date.now = realNow;
-    assert.equal(locked, false, '不该触发上锁');
-    assert.equal(env.Vault.isUnlocked(), true, '应仍是解锁态');
-  } finally {
-    env.window.Date.now = realNow;
     env.cleanup();
   }
 });
@@ -430,30 +379,33 @@ test('密码箱：导航里有「账号密码箱」入口，快捷键 8', async 
   }
 });
 
-test('密码箱：视图能渲染，未创建时显示建箱表单', async () => {
+test('密码箱：进去就是列表，没有建箱也没有解锁这一步', async () => {
   const env = await createSeededEnv();
   try {
+    await env.Vault.ready();
     env.OpsDesk.App.go('vault');
     const root = env.document.getElementById('view-root');
-    assert.ok(root.textContent.indexOf('创建账号密码箱') >= 0, '应显示建箱表单');
-    assert.ok(env.document.querySelector('input[type=password]'), '应有密码输入框');
+    const t = root.textContent;
+    assert.ok(t.indexOf('创建账号密码箱') < 0, '不该再有建箱步骤');
+    assert.ok(t.indexOf('主密码') < 0, '不该再要主密码');
+    assert.ok(t.indexOf('解锁') < 0, '不该再要解锁');
+    assert.ok(t.indexOf('新增账号') >= 0, '应直接是列表页');
   } finally {
     env.cleanup();
   }
 });
 
-test('密码箱：已锁定时显示解锁表单，解锁后显示记录列表', async () => {
+test('密码箱：右栏显示的条数与实际条数一致', async () => {
   const env = await vaultWithOneRecord();
   try {
-    await env.Vault.lock();
     env.OpsDesk.App.go('vault');
-    const root = env.document.getElementById('view-root');
-    assert.ok(root.textContent.indexOf('密码箱已锁定') >= 0, '应显示锁定态');
-
-    await env.Vault.unlock(MASTER);
-    env.OpsDesk.App.render();
-    assert.ok(root.textContent.indexOf('堡垒机') >= 0, '解锁后应显示记录');
-    assert.ok(root.textContent.indexOf('新增账号') >= 0, '应有新增按钮');
+    const out = env.document.getElementById('right-output');
+    assert.ok(out, '右栏输出区应存在');
+    assert.ok(
+      out.textContent.indexOf('1') >= 0 && out.textContent.indexOf('已收录') >= 0,
+      '右栏应显示已收录条数'
+    );
+    assert.ok(out.textContent.indexOf('0 条账号') < 0, '右栏条数不该是 0');
   } finally {
     env.cleanup();
   }
@@ -467,19 +419,6 @@ test('密码箱：列表里密码默认打码，点「显示」才明文', async
     assert.ok(root.textContent.indexOf(SECRET) < 0, '默认不应出现明文密码');
     assert.ok(root.textContent.indexOf('••••••••') >= 0, '应显示打码');
     assert.ok(root.textContent.indexOf(USER) >= 0, '账号可以明文显示');
-  } finally {
-    env.cleanup();
-  }
-});
-
-test('密码箱：锁定后视图回到解锁表单', async () => {
-  const env = await vaultWithOneRecord();
-  try {
-    env.OpsDesk.App.go('vault');
-    await env.Vault.lock();
-    const root = env.document.getElementById('view-root');
-    assert.ok(root.textContent.indexOf('密码箱已锁定') >= 0, '锁定后应显示解锁表单');
-    assert.ok(root.textContent.indexOf('堡垒机') < 0, '锁定后不应残留记录');
   } finally {
     env.cleanup();
   }

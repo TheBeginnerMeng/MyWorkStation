@@ -2,14 +2,13 @@
    vault.js — 账号密码箱
    常用办公账号密码的集中管理：一键复制、搜索、增删改查。
 
-   安全模型（这里存的是密码，口径必须先定死）：
-     · 整个密码箱用一个「主密码」加密后才落盘
-     · 密钥派生：PBKDF2-SHA256，15 万次迭代
-     · 加密算法：AES-256-GCM（自带完整性校验，密文被改过会解不开）
-     · 主密码永不保存、不进备份，忘记 = 数据无法找回（没有后门）
-     · 解锁后明文只存在内存里，锁定 / 关页面即消失
-     · 落盘、目录备份、导出的 JSON 里只有密文，账号密码不泄露
-     · 每次保存都换新 IV，避免同一密钥下复用
+   设计口径（自己用的工具，要小而美）：
+     · 不设主密码、不用解锁 —— 打开就能用，不给日常加任何一步
+     · 落盘仍是密文：备份文件被顺手扫到一眼，不会直接看到明文密码
+     · 密钥内置在程序里（不向用户要任何口令），
+       换机器、重新打包后照样能解开自己的箱子
+     · 明文只在内存里，不进 state / 备份 / 导出 JSON
+     · 密码默认打码，但「复制」按钮直接复制明文 —— 复制仍然是一键
    ============================================================ */
 (function (global) {
   'use strict';
@@ -18,17 +17,14 @@
   var Store = global.OpsDesk.Store;
   var UI = global.OpsDesk.UI;
 
-  /* 内存态：解锁后才有值，锁定即清空 */
-  var unlocked = null;   // Array<record>
-  var sessionKey = null; // CryptoKey（本次会话派生出来的，锁定即丢弃）
-  var lastActivity = 0;
-  var idleTimer = null;
+  /* 内存里的记录：null = 还没读出来 */
+  var records = null;
+  var broken = false;   // 解密失败：停下来，绝不覆盖原数据
 
-  var AUTO_LOCK_MS = 15 * 60 * 1000; // 15 分钟无操作自动上锁
-  var PBKDF2_ITER = 150000;
+  var sessionKey = null; // CryptoKey（本次会话用一次）
+  var revealed = {};     // 记录 id → 是否以明文显示密码
 
   var filter = { keyword: '', category: '', starOnly: false };
-  var revealed = {}; // 记录 id → 是否以明文显示密码
 
   var CATEGORIES = [
     '办公系统', '服务器', '数据库', '网络设备',
@@ -62,195 +58,176 @@
     return !!(global.crypto && global.crypto.subtle && global.crypto.getRandomValues);
   }
 
-  /* ---------------- 加密核心 ---------------- */
+  /* ---------------- 加密核心 ----------------
+     密钥内置在程序里，不问用户任何口令。
+     目的只是「备份文件里不出现明文」，不是防专业攻击 ——
+     密钥就在源码里，懂技术的人当然能解开。 */
 
-  /** 由主密码派生 AES-256 密钥 */
-  function deriveKey(password, salt) {
-    var enc = new global.TextEncoder();
+  var KEY_MATERIAL = 'opsdesk-vault-key-v1';
+
+  /** AES-256 要求密钥正好 32 字节，这里按固定长度铺开 */
+  function keyBytes() {
+    var raw = new global.TextEncoder().encode(KEY_MATERIAL);
+    var out = new Uint8Array(32);
+    for (var i = 0; i < out.length; i++) out[i] = raw[i % raw.length];
+    return out;
+  }
+
+  function getKey() {
+    if (sessionKey) return Promise.resolve(sessionKey);
+    if (!cryptoAvailable()) {
+      return Promise.reject(new Error('当前打开方式不支持加密'));
+    }
     return global.crypto.subtle
-      .importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey'])
-      .then(function (km) {
-        return global.crypto.subtle.deriveKey(
-          { name: 'PBKDF2', salt: salt, iterations: PBKDF2_ITER, hash: 'SHA-256' },
-          km,
-          { name: 'AES-GCM', length: 256 },
-          false,
-          ['encrypt', 'decrypt']
-        );
+      .importKey('raw', keyBytes(), 'AES-GCM', false, ['encrypt', 'decrypt'])
+      .then(function (k) {
+        sessionKey = k;
+        return k;
       });
   }
 
-  /** 用会话密钥把整箱加密（每次都换新的 IV） */
-  function seal(records, key, salt) {
+  /** 把整箱加密（每次都换新的 IV） */
+  function seal(list, key) {
     var iv = randomBytes(12);
-    var plain = new global.TextEncoder().encode(JSON.stringify(records));
+    var plain = new global.TextEncoder().encode(JSON.stringify(list));
     return global.crypto.subtle
       .encrypt({ name: 'AES-GCM', iv: iv }, key, plain)
       .then(function (cipher) {
         return {
           enc: b64(cipher),
-          salt: b64(salt),
           iv: b64(iv),
-          count: records.length,
+          count: list.length,
           updatedAt: Date.now(),
         };
       });
   }
 
-  /** 解开整箱；主密码不对或数据被破坏都会抛错 */
-  function unseal(blob, password) {
-    return deriveKey(password, unb64(blob.salt)).then(function (key) {
-      return global.crypto.subtle
-        .decrypt({ name: 'AES-GCM', iv: unb64(blob.iv) }, key, unb64(blob.enc))
-        .then(function (plain) {
-          var records = JSON.parse(new global.TextDecoder().decode(plain));
-          return { key: key, records: records };
-        });
-    });
-  }
-
-  /* ---------------- 生命周期：创建 / 解锁 / 锁定 ---------------- */
-
-  /** 密码箱是否已创建（只看有没有密文块） */
-  function hasVault() {
-    return !!(Store.state.vault && Store.state.vault.enc);
-  }
-
-  /** 是否处于解锁状态 */
-  function isUnlocked() {
-    return !!unlocked;
-  }
-
-  /** 创建密码箱：生成盐、派生密钥、空箱落盘 */
-  function setup(password) {
-    if (!cryptoAvailable()) {
-      return Promise.reject(new Error('当前打开方式不支持加密'));
-    }
-    var salt = randomBytes(16);
-    return deriveKey(password, salt).then(function (key) {
-      return seal([], key, salt).then(function (blob) {
-        Store.mutate(function (s) {
-          s.vault = blob;
-        }, 'vault:setup');
-        unlocked = [];
-        sessionKey = key;
-        touch();
-        return blob;
+  /** 解开整箱 */
+  function unseal(blob, key) {
+    return global.crypto.subtle
+      .decrypt({ name: 'AES-GCM', iv: unb64(blob.iv) }, key, unb64(blob.enc))
+      .then(function (plain) {
+        return JSON.parse(new global.TextDecoder().decode(plain));
       });
-    });
   }
 
-  /** 解锁：主密码对不上会 reject */
-  function unlock(password) {
+  /* ---------------- 读取 / 保存 ---------------- */
+
+  /** 从落盘的密文块读出记录（只读一次，之后走内存） */
+  var loadPromise = null;
+
+  function ensureLoaded() {
+    if (records) return Promise.resolve(records);
+    if (loadPromise) return loadPromise;
+
     var blob = Store.state.vault;
-    if (!blob) return Promise.reject(new Error('还没有创建密码箱'));
-    if (!cryptoAvailable()) {
-      return Promise.reject(new Error('当前打开方式不支持加密'));
+    if (!blob || !blob.enc) {
+      records = [];
+      return Promise.resolve(records);
     }
-    return unseal(blob, password).then(function (res) {
-      unlocked = res.records;
-      sessionKey = res.key;
-      touch();
-      return unlocked;
-    });
+    loadPromise = getKey()
+      .then(function (key) {
+        return unseal(blob, key);
+      })
+      .then(function (list) {
+        records = Array.isArray(list) ? list : [];
+        broken = false;
+      })
+      .catch(function () {
+        /* 解不开：多半是密文损坏。宁可显示报错，也不能拿空箱去覆盖它 */
+        records = [];
+        broken = true;
+      })
+      .then(function () {
+        loadPromise = null;
+        return records;
+      });
+    return loadPromise;
   }
 
-  /** 锁定：清掉内存里的明文与密钥 */
-  function lock(silent) {
-    unlocked = null;
-    sessionKey = null;
-    revealed = {};
-    if (!silent) {
-      U.toast('密码箱已锁定', 'info', 2000);
-    }
-    if (global.OpsDesk.App) global.OpsDesk.App.render();
+  /** 强制重新读一次落盘密文（导入备份 / 撤销导入后必须调，否则内存里是旧记录） */
+  function reload() {
+    records = null;
+    loadPromise = null;
+    broken = false;
+    return ensureLoaded();
   }
 
   /** 重新加密并落盘 */
   function persist() {
-    if (!sessionKey || !unlocked) return Promise.resolve(false);
-    var blob = Store.state.vault || {};
-    var salt = unb64(blob.salt);
-    return seal(unlocked, sessionKey, salt).then(function (next) {
-      Store.mutate(function (s) {
-        s.vault = next;
-      }, 'vault:save');
-      return true;
+    if (broken) {
+      return Promise.reject(new Error('密码箱数据无法解密，已暂停保存以免覆盖原数据'));
+    }
+    return getKey().then(function (key) {
+      return seal(records || [], key).then(function (blob) {
+        Store.mutate(function (s) {
+          s.vault = blob;
+        }, 'vault:save');
+        return true;
+      });
     });
   }
 
   /* ---------------- 记录增删改 ---------------- */
 
   function addRecord(data) {
-    unlocked.push(
-      Object.assign(
-        {
-          id: U.uid('pw'),
-          star: false,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        },
-        data
-      )
-    );
-    return persist();
+    return ensureLoaded().then(function () {
+      records.push(
+        Object.assign(
+          {
+            id: U.uid('pw'),
+            star: false,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          data
+        )
+      );
+      return persist();
+    });
   }
 
   function updateRecord(id, data) {
-    unlocked.forEach(function (r) {
-      if (r.id === id) Object.assign(r, data, { updatedAt: Date.now() });
+    return ensureLoaded().then(function () {
+      records.forEach(function (r) {
+        if (r.id === id) Object.assign(r, data, { updatedAt: Date.now() });
+      });
+      return persist();
     });
-    return persist();
   }
 
   function removeRecord(id) {
-    unlocked = unlocked.filter(function (r) {
-      return r.id !== id;
+    return ensureLoaded().then(function () {
+      records = records.filter(function (r) {
+        return r.id !== id;
+      });
+      delete revealed[id];
+      return persist();
     });
-    delete revealed[id];
-    return persist();
   }
 
   function toggleStar(id) {
-    var target = null;
-    unlocked.forEach(function (r) {
-      if (r.id === id) target = r;
+    return ensureLoaded().then(function () {
+      var target = null;
+      records.forEach(function (r) {
+        if (r.id === id) target = r;
+      });
+      if (!target) return false;
+      target.star = !target.star;
+      return persist();
     });
-    if (!target) return Promise.resolve(false);
-    target.star = !target.star;
-    return persist();
   }
 
-  /* ---------------- 自动上锁 ---------------- */
-
-  function touch() {
-    lastActivity = Date.now();
-  }
-
-  /**
-   * 检查是否已经空闲超时。
-   * 抽成独立函数是为了能直接测它 —— 定时器本身要等 30 秒才回调，
-   * 测试里没法真的等 15 分钟。
-   * @return {boolean} true 表示这次真的自动上锁了
-   */
-  function checkIdle() {
-    if (!unlocked) return false;
-    if (Date.now() - lastActivity <= AUTO_LOCK_MS) return false;
-    lock(true);
-    U.toast('长时间未操作，密码箱已自动锁定', 'warn', 3000);
-    return true;
-  }
-
-  function startIdleWatch() {
-    if (idleTimer) return;
-    idleTimer = global.setInterval(checkIdle, 30000);
+  /** 已收录多少条 */
+  function count() {
+    return (records || []).length;
   }
 
   /* ---------------- 查询 ---------------- */
 
   function allCategories() {
     var set = {};
-    (unlocked || []).forEach(function (r) {
+    (records || []).forEach(function (r) {
       if (r.category) set[r.category] = true;
     });
     return Object.keys(set).sort();
@@ -264,7 +241,7 @@
     var f = over || filter;
     var kw = String(f.keyword || '').trim().toLowerCase();
     var cat = f.category || '';
-    return (unlocked || [])
+    return (records || [])
       .filter(function (r) {
         if (f.starOnly && !r.star) return false;
         if (cat && r.category !== cat) return false;
@@ -295,182 +272,54 @@
     });
   }
 
-  /* ---------------- 渲染：入口 ---------------- */
+  /* ---------------- 渲染：不可用 / 读取失败 ---------------- */
 
-  /**
-   * 视图入口。三种状态：
-   *   未创建 -> 建箱表单
-   *   已创建但锁定 -> 解锁表单
-   *   已解锁 -> 主界面
-   */
-  function render(root) {
-    if (!root) return;
-    root.innerHTML = '';
-    if (!cryptoAvailable()) {
-      root.appendChild(
-        U.el('div', { class: 'mx-auto max-w-lg' }, [
-          U.el('div', { class: 'panel' }, [
-            U.el('div', { class: 'panel-head' }, [
-              U.el('div', { class: 'panel-title', text: '🔐 账号密码箱不可用' }),
-            ]),
-            U.el('div', { class: 'space-y-2 px-4 py-3' }, [
-              U.el('div', {
-                class: 'text-[12px] leading-relaxed text-dim',
-                text: '当前打开方式下浏览器不提供加密接口（crypto.subtle 不可用），密码箱无法工作。',
-              }),
-              U.el('div', {
-                class: 'text-[12px] leading-relaxed text-dim',
-                text: '请改用以下任一方式打开：',
-              }),
-              U.el('ul', { class: 'list-disc space-y-1 pl-5 text-[12px] leading-relaxed text-dim' }, [
-                U.el('li', { text: '本地服务方式：http://localhost 端口打开' }),
-                U.el('li', { text: '直接双击 index.html 以 file:// 方式打开' }),
-              ]),
-              U.el('div', {
-                class: 'text-[11.5px] leading-relaxed text-mute',
-                text: '普通 http:// 局域网地址属于不安全上下文，浏览器会禁用加密接口；此时密码箱不会保存任何数据。',
-              }),
-            ]),
-          ]),
-        ])
-      );
-      return;
-    }
-    if (!hasVault()) {
-      renderSetup(root);
-      return;
-    }
-    if (!isUnlocked()) {
-      renderUnlock(root);
-      return;
-    }
-    renderMain(root);
-  }
-
-  /* ---------------- 渲染：未创建 ---------------- */
-
-  function renderSetup(root) {
-    var fPass = U.el('input', {
-      class: 'input',
-      type: 'password',
-      placeholder: '至少 6 位，建议用一串你能记住的词',
-      autocomplete: 'new-password',
-    });
-    var fConfirm = U.el('input', {
-      class: 'input',
-      type: 'password',
-      placeholder: '再输一遍',
-      autocomplete: 'new-password',
-    });
-    var err = U.el('div', { class: 'hint text-danger' });
-
-    function submit() {
-      var p = fPass.value;
-      if (!p || p.length < 6) {
-        err.textContent = '主密码至少 6 位';
-        return;
-      }
-      if (p !== fConfirm.value) {
-        err.textContent = '两次输入的主密码不一致';
-        return;
-      }
-      err.textContent = '';
-      setup(p).then(function () {
-        U.toast('密码箱已创建，现在可以添加账号了', 'success');
-        global.OpsDesk.App.render();
-      }).catch(function (e) {
-        err.textContent = '创建失败：' + e.message;
-      });
-    }
-
-    [fPass, fConfirm].forEach(function (inp) {
-      inp.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') submit();
-      });
-    });
-
-    var body = U.el('div', { class: 'space-y-3' }, [
-      U.el('div', { class: 'text-[12px] leading-relaxed text-dim' }, [
-        '密码箱会用「主密码」整箱加密后保存（PBKDF2 + AES-256-GCM），',
-        U.el('br'),
-        U.el('span', { class: 'text-danger', text: '主密码不会被保存，也无法找回' }),
-        '。忘了主密码，里面的账号就再也解不开了。',
-      ]),
-      U.el('div', { class: 'label', text: '设置主密码 *' }),
-      fPass,
-      U.el('div', { class: 'label', text: '确认主密码 *' }),
-      fConfirm,
-      err,
-    ]);
-
+  function renderUnavailable(root) {
     root.appendChild(
       U.el('div', { class: 'mx-auto max-w-lg' }, [
         U.el('div', { class: 'panel' }, [
           U.el('div', { class: 'panel-head' }, [
-            U.el('div', { class: 'panel-title', text: '🔐 创建账号密码箱' }),
+            U.el('div', { class: 'panel-title', text: '🔐 账号密码箱不可用' }),
           ]),
           U.el('div', { class: 'space-y-2 px-4 py-3' }, [
-            body,
-            U.el('button', {
-              class: 'btn btn-primary btn-lg w-full',
-              onclick: submit,
-            }, ['创建密码箱']),
+            U.el('div', {
+              class: 'text-[12px] leading-relaxed text-dim',
+              text: '当前打开方式下浏览器不提供加密接口（crypto.subtle 不可用），密码箱无法工作。',
+            }),
+            U.el('div', {
+              class: 'text-[12px] leading-relaxed text-dim',
+              text: '请改用以下任一方式打开：',
+            }),
+            U.el('ul', { class: 'list-disc space-y-1 pl-5 text-[12px] leading-relaxed text-dim' }, [
+              U.el('li', { text: '本地服务方式：http://localhost 端口打开' }),
+              U.el('li', { text: '直接双击 index.html 以 file:// 方式打开' }),
+            ]),
+            U.el('div', {
+              class: 'text-[11.5px] leading-relaxed text-mute',
+              text: '普通 http:// 局域网地址属于不安全上下文，浏览器会禁用加密接口；此时密码箱不会保存任何数据。',
+            }),
           ]),
         ]),
       ])
     );
   }
 
-  /* ---------------- 渲染：已锁定 ---------------- */
-
-  function renderUnlock(root) {
-    var fPass = U.el('input', {
-      class: 'input',
-      type: 'password',
-      placeholder: '输入主密码',
-      autocomplete: 'current-password',
-    });
-    var err = U.el('div', { class: 'hint text-danger' });
-
-    function submit() {
-      var p = fPass.value;
-      if (!p) {
-        err.textContent = '请输入主密码';
-        return;
-      }
-      err.textContent = '';
-      unlock(p).then(function () {
-        fPass.value = '';
-        U.toast('密码箱已解锁', 'success', 2000);
-        global.OpsDesk.App.render();
-      }).catch(function () {
-        err.textContent = '主密码不对，或密码箱数据已损坏';
-      });
-    }
-
-    fPass.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') submit();
-    });
-
+  function renderBroken(root) {
     root.appendChild(
       U.el('div', { class: 'mx-auto max-w-lg' }, [
         U.el('div', { class: 'panel' }, [
           U.el('div', { class: 'panel-head' }, [
-            U.el('div', { class: 'panel-title', text: '🔒 密码箱已锁定' }),
-            U.el('span', { class: 'text-[10.5px] text-mute', text: Store.state.vault.count + ' 条记录' }),
+            U.el('div', { class: 'panel-title', text: '⚠ 密码箱数据读不出来' }),
           ]),
           U.el('div', { class: 'space-y-2 px-4 py-3' }, [
             U.el('div', {
-              class: 'text-[12px] leading-relaxed text-dim',
-              text: '输入主密码解锁。解锁后的明文只存在于内存，锁定或关掉页面即消失。',
+              class: 'text-[12px] leading-relaxed text-danger',
+              text: '保存的密文解不开（数据可能已损坏）。为避免把原来的记录覆盖掉，密码箱已暂停保存。',
             }),
-            U.el('div', { class: 'label', text: '主密码' }),
-            fPass,
-            err,
-            U.el('button', {
-              class: 'btn btn-primary btn-lg w-full',
-              onclick: submit,
-            }, ['解锁']),
+            U.el('div', {
+              class: 'text-[12px] leading-relaxed text-dim',
+              text: '可以用左栏「⇩ 导出备份」把当前数据导出来核对；确认旧数据没用之后，用「⇧ 导入备份」导入一份没有密码箱的备份即可重来。',
+            }),
           ]),
         ]),
       ])
@@ -618,7 +467,7 @@
         listHost.appendChild(
           U.el('div', {
             class: 'rounded-lg border border-line/50 bg-raised/30 px-3 py-6 text-center text-[12px] text-mute',
-            text: (unlocked || []).length
+            text: count()
               ? '没有匹配的账号，换个关键字试试'
               : '还没有账号，点右上角「+ 新增账号」开始记录',
           })
@@ -644,21 +493,47 @@
               openEditor(null);
             },
           }, ['+ 新增账号']),
-          U.el('button', {
-            class: 'btn',
-            title: '立即锁定，内存里的明文立刻清掉',
-            onclick: function () {
-              lock(false);
-            },
-          }, ['🔒 锁定']),
         ]),
         U.el('div', {
           class: 'text-[11px] text-mute',
-          text: '共 ' + (unlocked || []).length + ' 条 · 密文落盘，主密码不保存 · 15 分钟无操作自动锁定',
+          text: '共 ' + count() + ' 条 · 落盘为密文，备份文件里看不到明文 · 不用记任何口令，打开即用',
         }),
         listHost,
       ])
     );
+  }
+
+  /* ---------------- 视图入口 ---------------- */
+
+  function render(root) {
+    if (!root) return;
+    root.innerHTML = '';
+
+    if (!cryptoAvailable()) {
+      renderUnavailable(root);
+      return;
+    }
+    if (records === null) {
+      root.appendChild(
+        U.el('div', { class: 'px-3 py-6 text-center text-[12px] text-mute', text: '正在读取密码箱…' })
+      );
+      ensureLoaded().then(function () {
+        /* 密文是异步解开的：读完要重画一次，
+           否则右栏的条数还是 0，界面上自相矛盾 */
+        if (!root.isConnected) return;
+        if (global.OpsDesk.App && global.OpsDesk.App.render) {
+          global.OpsDesk.App.render();
+        } else {
+          render(root);
+        }
+      });
+      return;
+    }
+    if (broken) {
+      renderBroken(root);
+      return;
+    }
+    renderMain(root);
   }
 
   /* ---------------- 编辑弹窗 ---------------- */
@@ -774,25 +649,24 @@
   global.OpsDesk.Vault = {
     render: render,
     openEditor: openEditor,
-    setup: setup,
-    unlock: unlock,
-    lock: lock,
-    isUnlocked: isUnlocked,
-    hasVault: hasVault,
     query: query,
+    count: count,
     allCategories: allCategories,
     addRecord: addRecord,
     updateRecord: updateRecord,
     removeRecord: removeRecord,
     toggleStar: toggleStar,
     cryptoAvailable: cryptoAvailable,
-    AUTO_LOCK_MS: AUTO_LOCK_MS,
-    checkIdle: checkIdle,
+    /** 供测试与外部调用：等密文读完 */
+    ready: ensureLoaded,
+    reload: reload,
   };
 
-  /* 活动探测：用于自动上锁 */
-  ['click', 'keydown', 'mousemove'].forEach(function (evt) {
-    document.addEventListener(evt, touch, true);
+  /* 导入 / 撤销导入会换掉整份数据，内存里的记录必须跟着重读，
+     否则界面还显示旧记录，下一次保存就会把导入的密码箱覆盖掉 */
+  Store.subscribe(function (state, reason) {
+    if (reason && reason.indexOf('import:') === 0) {
+      reload();
+    }
   });
-  startIdleWatch();
 })(window);

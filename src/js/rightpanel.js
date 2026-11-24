@@ -110,20 +110,11 @@
       case 'vault': {
         var V = global.OpsDesk.Vault;
         var mdv = ['### 账号密码箱', ''];
-        if (!V || !V.hasVault()) {
-          mdv.push('- 尚未创建密码箱');
-          mdv.push('- 主密码由你自己设定，**不会被保存，也无法找回**');
-        } else if (!V.isUnlocked()) {
-          mdv.push('- 状态：**已锁定**');
-          mdv.push('- 密文条目 **' + (s.vault.count || 0) + '** 条');
-          mdv.push('- 解锁后明文只存在内存，锁定即消失');
-        } else {
-          mdv.push('- 状态：**已解锁**');
-          mdv.push('- 密文条目 **' + (s.vault.count || 0) + '** 条');
-          mdv.push('- 落盘内容只有密文（PBKDF2 + AES-256-GCM）');
-        }
+        mdv.push('- 已收录 **' + (V ? V.count() : 0) + '** 条账号');
+        mdv.push('- 落盘内容是密文，备份文件里看不到明文');
+        mdv.push('- 不用记任何口令，打开即用');
         mdv.push('');
-        mdv.push('> 15 分钟无操作会自动锁定 · 主密码不保存，忘了就解不开');
+        mdv.push('> 搜索支持名称 / 账号 / 网址 / 备注 · 标了★ 的置顶');
         return mdv.join('\n');
       }
 
