@@ -13,8 +13,10 @@
   var lastMarkdown = '';
   var lastPlain = '';
   var lastMeta = null;
-  /* 站会日期锚点：默认今天；用户手动选过其它日期后保持不变 */
-  var anchorDate = '';
+  /* 站会日期锚点：
+     null —— 跟随今天，跨天后自动跟到新的一天；
+     字符串 —— 用户手动选过其它日期，固定住不再漂移（选回「今天」即恢复跟随）。 */
+  var anchorDate = null;
 
   /* ---------------- 站会日期口径 ----------------
      站会稿是「站会当天」的东西：当天点生成，就出当天的稿，不默认出第二天。
@@ -400,7 +402,8 @@
     var s = Store.state;
     /* 站会日期锚点：默认今天（当天点生成就出当天的稿），不默认明天 */
     var D = normalizeAnchor(anchor || currentAnchor());
-    anchorDate = D;
+    // 生成的就是今天 → 保持跟随态，跨天后锚点自动跟到新的一天
+    anchorDate = D === U.today() ? null : D;
     var prev = shiftDate(D, -1);
     var next = shiftDate(D, 1);
 
@@ -724,7 +727,7 @@
     var qBody = U.el('div', { class: 'space-y-2 px-4 py-3' });
     [
       { label: '录入生产问题', fn: function () { global.OpsDesk.Incidents.openEditor(null); } },
-      { label: '新建日程任务', fn: function () { global.OpsDesk.Tasks.openEditor(null); } },
+      { label: '新建日程任务', fn: function () { global.OpsDesk.Tasks.openEditor(null, { date: U.today() }); } },
       { label: '记录时间段', fn: function () { global.OpsDesk.TimeLog.openEditor(null, { date: U.today() }); } },
       { label: '查看今日时间线', fn: function () { global.OpsDesk.App.go('tasks'); } },
     ].forEach(function (a) {
@@ -752,9 +755,11 @@
         ' · 口径 ' + U.friendlyDate(shiftDate(d, -1)) + '至今';
     }
     fDate.addEventListener('change', function () {
-      anchorDate = normalizeAnchor(fDate.value);
+      var d = normalizeAnchor(fDate.value);
+      // 选中「今天」即恢复跟随：跨天后站会锚点自动跟到新的一天
+      anchorDate = d === U.today() ? null : d;
       syncDateHint();
-      renderSources(anchorDate);
+      renderSources(currentAnchor());
     });
     syncDateHint();
 

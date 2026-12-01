@@ -16,8 +16,16 @@
     keyword: '',
   };
 
+  /* 是否跟随「今天」。
+     true  —— 每次渲染都重取当天，跨天后自动跟到新的一天；
+     false —— 用户手动翻到了别的日期，固定住不再漂移。
+     与「时间流水账」同口径。
+     没有这个标记时，filter.date 一旦被赋值就永远不变：
+     应用跨天后任务视图与「新建任务」的默认日期会一直停在昨天。 */
+  var followToday = true;
+
   function ensureDate() {
-    if (!filter.date) filter.date = U.today();
+    if (followToday || !filter.date) filter.date = U.today();
   }
 
   /* ---------------- 任务表单 ---------------- */
@@ -33,15 +41,18 @@
   /**
    * 打开任务编辑弹窗
    * @param {Object|null} task 传入为编辑，null 为新建
+   * @param {Object} [opts] 新建时的初始值；opts.date 可显式指定默认日期
+   *                        （顶栏、总览等「与当前浏览日期无关」的入口一律传今天）
    */
-  function openEditor(task) {
+  function openEditor(task, opts) {
+    opts = opts || {};
     var isEdit = !!task;
     var t = task
       ? U.clone(task)
       : {
           title: '',
           project: Store.state.projects[0] ? Store.state.projects[0].id : '',
-          date: filter.date || U.today(),
+          date: opts.date || filter.date || U.today(),
           startTime: '09:00',
           endTime: '10:30',
           status: 'todo',
@@ -472,6 +483,8 @@
     });
     datePicker.addEventListener('change', function () {
       filter.date = datePicker.value;
+      // 手动选了某一天 → 不再跟随今天（除非选的就是今天，见下方「今天」按钮）
+      followToday = filter.date === U.today();
       global.OpsDesk.App.render();
     });
     toolbar.appendChild(
@@ -480,6 +493,7 @@
         title: '前一天',
         onclick: function () {
           filter.date = U.ymd(U.addDays(U.parseYmd(filter.date), -1));
+          followToday = false;
           global.OpsDesk.App.render();
         },
       }, ['‹'])
@@ -491,6 +505,7 @@
         title: '后一天',
         onclick: function () {
           filter.date = U.ymd(U.addDays(U.parseYmd(filter.date), 1));
+          followToday = false;
           global.OpsDesk.App.render();
         },
       }, ['›'])
@@ -498,8 +513,10 @@
     toolbar.appendChild(
       U.el('button', {
         class: 'chip ' + (filter.date === U.today() ? 'chip-active' : ''),
+        title: '回到今天（并恢复跨天自动跟随）',
         onclick: function () {
           filter.date = U.today();
+          followToday = true;
           global.OpsDesk.App.render();
         },
       }, ['今天'])
@@ -633,6 +650,8 @@
           hourHeight: 60,
           startHour: 7,
           endHour: 22,
+          // 只有看今天才画「当前时刻」红线：翻到历史日期时不该出现今天的时刻
+          showNow: filter.date === U.today(),
           onClick: function (t) {
             openEditor(t);
           },
@@ -718,5 +737,12 @@
     render: render,
     openEditor: openEditor,
     filter: filter,
+    /** 当前是否处于「跟随今天」状态 */
+    get followToday() { return followToday; },
+    /** 回到今天并恢复跨天自动跟随 */
+    resetToToday: function () {
+      filter.date = U.today();
+      followToday = true;
+    },
   };
 })(window);

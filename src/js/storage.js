@@ -18,6 +18,17 @@
   var FILE_API = '/__opsdesk/backup';
   var FILE_LIST_API = '/__opsdesk/backups';
 
+  /**
+   * 本地时间戳（YYYY-MM-DD-HH-mm-ss），用于快照文件名。
+   * 必须用本地时区：toISOString() 是 UTC，本地 08:00 前导出会把日期写成前一天。
+   */
+  function localStamp() {
+    var d = new Date();
+    function p(n) { return n < 10 ? '0' + n : String(n); }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+      '-' + p(d.getHours()) + '-' + p(d.getMinutes()) + '-' + p(d.getSeconds());
+  }
+
   /* ---------------- IndexedDB helpers ---------------- */
 
   var idbPromise = null;
@@ -486,7 +497,7 @@
      */
     saveSnapshot: function (state, tag) {
       if (!FileBackup.supported) return Promise.resolve({ ok: false, unsupported: true });
-      var stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+      var stamp = localStamp();
       var safeTag = String(tag || 'snapshot').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'snapshot';
       var name = 'opsdesk-snapshot-' + safeTag + '-' + stamp + '.json';
       var body = Storage.exportJSON(state);

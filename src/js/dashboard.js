@@ -44,6 +44,7 @@
           hourHeight: 54,
           startHour: 7,
           endHour: 21,
+          showNow: true,
           onClick: function (t) { global.OpsDesk.Tasks.openEditor(t); },
         })
       );

@@ -253,6 +253,8 @@
         class: 'btn btn-icon',
         onclick: function () {
           viewDate = U.ymd(U.addDays(U.parseYmd(viewDate), 1));
+          // 与「前一天」对称：手动翻日期后即固定，不再跟随今天
+          followToday = false;
           global.OpsDesk.App.render();
         },
       }, ['›'])

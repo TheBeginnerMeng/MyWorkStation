@@ -295,13 +295,16 @@
   /**
    * 渲染单日时间轴
    * @param {Array} tasks 当日任务
-   * @param {Object} opts {hourHeight, onClick, onMove}
+   * @param {Object} opts {hourHeight, onClick, onMove, showNow}
+   *        showNow —— 是否画「当前时刻」红线。默认画；
+   *        看历史日期时必须关掉，否则今天的时刻会出现在过去那天的轴上。
    */
   UI.timeline = function (tasks, opts) {
     opts = opts || {};
     var hourH = opts.hourHeight || 62;
     var startHour = opts.startHour != null ? opts.startHour : 8;
     var endHour = opts.endHour != null ? opts.endHour : 21;
+    var showNow = opts.showNow !== false;
 
     var hours = [];
     for (var h = startHour; h <= endHour; h++) hours.push(h);
@@ -339,7 +342,7 @@
     var nowLine = null;
     var now = new Date();
     var nowMin = now.getHours() * 60 + now.getMinutes();
-    if (now.getHours() >= startHour && now.getHours() <= endHour) {
+    if (showNow && now.getHours() >= startHour && now.getHours() <= endHour) {
       var ny = ((nowMin - startHour * 60) / 60) * hourH;
       nowLine = U.el('div', {
         class: 'pointer-events-none absolute inset-x-0 z-20 flex items-center',

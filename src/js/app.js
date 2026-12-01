@@ -758,7 +758,7 @@
       switch (e.key.toLowerCase()) {
         case 'n':
           e.preventDefault();
-          global.OpsDesk.Tasks.openEditor(null);
+          global.OpsDesk.Tasks.openEditor(null, { date: U.today() });
           break;
         case 'i':
           e.preventDefault();
@@ -861,7 +861,8 @@
     });
 
     // 顶部快捷新建
-    U.$('#top-new-task').addEventListener('click', function () { global.OpsDesk.Tasks.openEditor(null); });
+    // 新建任务一律记在今天：否则会沿用「日程与任务」里翻到过的历史日期
+    U.$('#top-new-task').addEventListener('click', function () { global.OpsDesk.Tasks.openEditor(null, { date: U.today() }); });
     U.$('#top-new-incident').addEventListener('click', function () { global.OpsDesk.Incidents.openEditor(null); });
     U.$('#top-new-log').addEventListener('click', function () { global.OpsDesk.TimeLog.openEditor(null, { date: U.today() }); });
     var topNewRelease = U.$('#top-new-release');

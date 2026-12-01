@@ -337,7 +337,9 @@ test('picker：通过选择控件录入任务后，保存的日期与时间应�
     const dayCell = Array.from(p.querySelectorAll('.picker-cell')).find(
       (c) => !c.classList.contains('is-out') && !c.classList.contains('is-sel') && !c.classList.contains('is-today')
     );
-    const pickedDate = '2026-11-' + String(dayCell.textContent).padStart(2, '0');
+    // 格子的 title 就是完整日期（"YYYY-MM-DD 周X"）。
+    // 不能写死月份：日历面板显示的是当前月，跨月后写死的月份会让断言失效。
+    const pickedDate = dayCell.getAttribute('title').split(' ')[0];
     dayCell.click();
 
     // 开始时间：常用时段 09:00
