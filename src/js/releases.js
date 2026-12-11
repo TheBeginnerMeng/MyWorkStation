@@ -17,7 +17,13 @@
     status: 'all',
     type: 'all',
     keyword: '',
+    /** 版本日期范围（YYYY-MM-DD），空串表示不限 */
+    from: '',
+    to: '',
   };
+
+  /** 搜索框在整页重绘后需要把光标放回去 */
+  var focusKeyword = false;
 
   /* 视图模式：cards = 逐个版本展开卡片；panorama = 一屏纵览所有版本投产了什么 */
   var viewMode = 'cards';
@@ -96,12 +102,49 @@
     return items;
   }
 
+  /** 版本日期是否落在筛选区间内（按上线日期，闭区间） */
+  function inDateRange(release) {
+    var d = release.date || '';
+    if (filter.from && (!d || d < filter.from)) return false;
+    if (filter.to && (!d || d > filter.to)) return false;
+    return true;
+  }
+
+  /** 版本里出现过的年份（按上线日期），倒序 */
+  function years() {
+    var set = {};
+    allReleases().forEach(function (r) {
+      var d = r.date || '';
+      if (/^\d{4}/.test(d)) set[d.slice(0, 4)] = true;
+    });
+    return Object.keys(set).sort().reverse();
+  }
+
   function matchRelease(release) {
+    if (!inDateRange(release)) return false;
     if (filter.status !== 'all' && release.status !== filter.status) return false;
     if (filter.type !== 'all' || filter.keyword) {
       return versionHit(release) || visibleItems(release).length > 0;
     }
     return true;
+  }
+
+  function hasFilter() {
+    return (
+      filter.status !== 'all' ||
+      filter.type !== 'all' ||
+      !!filter.keyword ||
+      !!filter.from ||
+      !!filter.to
+    );
+  }
+
+  function resetFilter() {
+    filter.status = 'all';
+    filter.type = 'all';
+    filter.keyword = '';
+    filter.from = '';
+    filter.to = '';
   }
 
   /* ---------------- 投产内容条目编辑 ---------------- */
@@ -587,6 +630,98 @@
     );
   }
 
+  /* ---------------- 导出（.xlsx） ---------------- */
+
+  /** 版本台账一行一版本 + 投产内容明细一行一条 */
+  function buildSheets(list) {
+    var itemRows = [];
+    list.forEach(function (r) {
+      (r.items || []).forEach(function (it) {
+        itemRows.push([
+          r.version || '',
+          r.title || '',
+          r.date || '',
+          typeOf(it.type).label,
+          it.title || '',
+          it.dev || '',
+          it.note || '',
+        ]);
+      });
+    });
+
+    return [
+      {
+        name: '版本台账',
+        header: ['版本号', '版本名称', '上线日期', '上线状态', '发布负责人', '投产内容数', '备注'],
+        widths: [14, 30, 12, 12, 16, 12, 36],
+        wrap: [6],
+        rows: list.map(function (r) {
+          return [
+            r.version || '',
+            r.title || '',
+            r.date || '',
+            statusOf(r.status).label,
+            r.owner || '',
+            (r.items || []).length,
+            r.note || '',
+          ];
+        }),
+      },
+      {
+        name: '投产内容明细',
+        header: ['版本号', '版本名称', '上线日期', '内容类型', '内容标题', '开发人', '说明'],
+        widths: [14, 28, 12, 12, 40, 14, 36],
+        wrap: [4, 6],
+        rows: itemRows,
+      },
+    ];
+  }
+
+  function exportReleases(list, label) {
+    var ok = global.OpsDesk.Xlsx.download('OpsDesk-投产记录-' + label + '.xlsx', buildSheets(list));
+    U.toast(ok ? '已导出 ' + list.length + ' 个版本' : '导出失败，请重试', ok ? 'success' : 'error');
+    return ok;
+  }
+
+  function openExportDialog() {
+    var shown = allReleases().slice().sort(cmpVersionDesc).filter(matchRelease);
+    var all = allReleases().slice().sort(cmpVersionDesc);
+
+    var sel = U.el('select', { class: 'input' });
+    sel.appendChild(U.el('option', { value: 'shown', text: '当前筛选结果（' + shown.length + ' 个版本）', selected: true }));
+    sel.appendChild(U.el('option', { value: 'all', text: '全部版本（' + all.length + ' 个）' }));
+
+    var hint = U.el('div', {
+      class: 'hint',
+      text: '导出 2 张工作表：版本台账（一行一版本）与投产内容明细（一行一条），表头带筛选器',
+    });
+
+    var m = UI.modal({
+      title: '导出投产记录',
+      subtitle: '生成 .xlsx，Excel / WPS 可直接打开',
+      width: 'max-w-md',
+      body: U.el('div', { class: 'space-y-3' }, [field('导出范围', sel), hint]),
+      footer: [
+        U.el('button', {
+          class: 'btn btn-lg',
+          onclick: function () {
+            m.close();
+          },
+        }, ['取消']),
+        U.el('button', {
+          class: 'btn btn-primary btn-lg',
+          onclick: function () {
+            var mode = sel.value;
+            m.close();
+            if (mode === 'all') exportReleases(all, '全部版本');
+            else exportReleases(shown, '筛选结果');
+          },
+        }, ['导出 Excel']),
+      ],
+    });
+    return m;
+  }
+
   /* ---------------- 视图渲染 ---------------- */
 
   function itemRow(release, it) {
@@ -916,16 +1051,67 @@
     });
     toolbar.appendChild(typeSel);
 
+    var kwInput = U.el('input', {
+      class: 'input h-[30px] w-[190px] py-0 text-[12px]',
+      type: 'search',
+      placeholder: '搜索版本号 / 内容 / 开发人…',
+      value: filter.keyword,
+      oninput: U.debounce(function (e) {
+        filter.keyword = e.target.value.trim();
+        // 整页重绘会把输入框换掉，渲染完要把光标放回去
+        focusKeyword = true;
+        global.OpsDesk.App.render();
+      }, 220),
+    });
+    toolbar.appendChild(kwInput);
+
+    /* ---- 版本日期查询：年份快捷 + 起止日期精确区间 ---- */
+    var yearSel = U.el('select', {
+      class: 'input h-[30px] w-auto py-0 text-[12px]',
+      title: '按上线年份筛选',
+      onchange: function (e) {
+        var y = e.target.value;
+        filter.from = y === 'all' ? '' : y + '-01-01';
+        filter.to = y === 'all' ? '' : y + '-12-31';
+        global.OpsDesk.App.render();
+      },
+    });
+    var curYear = (filter.from || '').slice(0, 4);
+    var isWholeYear =
+      curYear && filter.from === curYear + '-01-01' && filter.to === curYear + '-12-31';
+    yearSel.appendChild(
+      U.el('option', { value: 'all', text: '全部年份', selected: !isWholeYear })
+    );
+    years().forEach(function (y) {
+      yearSel.appendChild(
+        U.el('option', { value: y, text: y + ' 年', selected: isWholeYear && y === curYear })
+      );
+    });
+    toolbar.appendChild(yearSel);
+
+    function rangePicker(value, placeholder, onChange) {
+      var p = global.OpsDesk.Picker.dateField({
+        value: value,
+        placeholder: placeholder,
+        className: 'w-[148px]',
+      });
+      p.trigger.classList.add('h-[30px]', 'py-0', 'text-[12px]');
+      p.addEventListener('change', function () {
+        onChange(p.value);
+        // 选完就重绘：先把浮层收起，避免它挂在一个已经被换掉的锚点上
+        global.OpsDesk.Picker.closeAll();
+        global.OpsDesk.App.render();
+      });
+      return p.el;
+    }
     toolbar.appendChild(
-      U.el('input', {
-        class: 'input h-[30px] w-[190px] py-0 text-[12px]',
-        type: 'search',
-        placeholder: '搜索版本号 / 内容 / 开发人…',
-        value: filter.keyword,
-        oninput: U.debounce(function (e) {
-          filter.keyword = e.target.value.trim();
-          global.OpsDesk.App.render();
-        }, 220),
+      rangePicker(filter.from, '上线日期 ≥', function (v) {
+        filter.from = v;
+      })
+    );
+    toolbar.appendChild(
+      rangePicker(filter.to, '上线日期 ≤', function (v) {
+        filter.to = v;
       })
     );
 
@@ -951,6 +1137,15 @@
     );
 
     toolbar.appendChild(U.el('div', { class: 'flex-1' }));
+    toolbar.appendChild(
+      U.el('button', {
+        class: 'btn',
+        title: '把版本台账与投产内容导出为 Excel',
+        onclick: function () {
+          openExportDialog();
+        },
+      }, ['⇩ 导出'])
+    );
     toolbar.appendChild(
       U.el('button', {
         class: 'btn btn-primary',
@@ -1007,7 +1202,20 @@
 
     /* ---- 版本列表（卡片视图 / 全景视图） ---- */
     var isPanorama = viewMode === 'panorama';
-    var hasFilter = filter.status !== 'all' || filter.type !== 'all' || !!filter.keyword;
+
+    /** 搜索框被整页重绘换掉了：把光标放回末尾，输入才不会被腰斩 */
+    function restoreKeywordFocus() {
+      if (!focusKeyword) return;
+      focusKeyword = false;
+      kwInput.focus();
+      try {
+        var v = kwInput.value;
+        kwInput.setSelectionRange(v.length, v.length);
+      } catch (e) {
+        /* 部分环境不支持 setSelectionRange，忽略即可 */
+      }
+    }
+
     var listPanel = U.el('div', { class: 'panel' });
     listPanel.appendChild(
       U.el('div', { class: 'panel-head' }, [
@@ -1025,13 +1233,11 @@
                 onclick: function () { copyAllReleaseText(shown); },
               }, ['复制全部'])
             : null,
-          hasFilter
+          hasFilter()
             ? U.el('button', {
                 class: 'chip chip-active',
                 onclick: function () {
-                  filter.status = 'all';
-                  filter.type = 'all';
-                  filter.keyword = '';
+                  resetFilter();
                   global.OpsDesk.App.render();
                 },
               }, ['清除筛选'])
@@ -1062,6 +1268,7 @@
           ]),
         ])
       );
+      restoreKeywordFocus();
       return;
     }
 
@@ -1078,9 +1285,7 @@
             ? U.el('button', {
                 class: 'btn mt-1',
                 onclick: function () {
-                  filter.status = 'all';
-                  filter.type = 'all';
-                  filter.keyword = '';
+                  resetFilter();
                   global.OpsDesk.App.render();
                 },
               }, ['清除筛选条件'])
@@ -1119,6 +1324,7 @@
         ]),
       ])
     );
+    restoreKeywordFocus();
   }
 
   global.OpsDesk = global.OpsDesk || {};
@@ -1142,5 +1348,14 @@
     copyReleaseText: copyReleaseText,
     /** 复制一批版本的投产清单 */
     copyAllReleaseText: copyAllReleaseText,
+    /** 数据里出现过的上线年份（倒序） */
+    years: years,
+    /** 当前筛选条件下的版本 */
+    filteredReleases: function () {
+      return allReleases().slice().sort(cmpVersionDesc).filter(matchRelease);
+    },
+    buildSheets: buildSheets,
+    exportReleases: exportReleases,
+    openExportDialog: openExportDialog,
   };
 })(window);

@@ -20,8 +20,12 @@
     status: 'all',
     priority: 'all',
     range: 'all',
+    year: 'all',
     keyword: '',
   };
+
+  /** 搜索框在整页重绘后需要把光标放回去 */
+  var focusKeyword = false;
 
   /** 时间范围筛选口径 */
   var RANGES = [
@@ -105,10 +109,130 @@
     return U.ymd(U.addDays(new Date(), -r.days));
   }
 
+  /** 取数单里出现过的年份（按需求日期，编号日期兜底），倒序 */
+  function years() {
+    var set = {};
+    allQueries().forEach(function (q) {
+      var d = q.requestDate || codeDateOf(q.code);
+      if (d && /^\d{4}/.test(d)) set[d.slice(0, 4)] = true;
+    });
+    return Object.keys(set).sort().reverse();
+  }
+
+  function yearOf(q) {
+    return (q.requestDate || codeDateOf(q.code) || '').slice(0, 4);
+  }
+
+  /* ---------------- 全文检索 ----------------
+     倒查/追溯时「只记得某个表名、某句口径、某封邮件」是常态，
+     所以关键词要覆盖全链路，而不只是标题和需求方。 */
+
+  var SEARCH_PARTS = [
+    {
+      label: '基本信息',
+      text: function (q) {
+        return [
+          q.code, q.title, q.requester, q.pm, q.owner, q.executor, q.note,
+          q.requestDate, q.dueDate, q.periodStart, q.periodEnd,
+        ].join(' ');
+      },
+    },
+    {
+      label: '指标口径',
+      text: function (q) {
+        return (q.metrics || [])
+          .map(function (m) {
+            return [m.name, m.definition, m.dims, m.filters, m.confirmedBy, m.confirmedAt].join(' ');
+          })
+          .join(' ');
+      },
+    },
+    {
+      label: 'SQL 与结果',
+      text: function (q) {
+        return [
+          q.sqlText, q.sqlPath, q.sqlTables, q.sqlEnv, q.executedAt,
+          q.rowCount, q.resultPath, q.resultSummary,
+        ].join(' ');
+      },
+    },
+    {
+      label: '沟通留痕',
+      text: function (q) {
+        return (q.channels || [])
+          .map(function (c) {
+            return [c.date, c.subject, c.from, c.to, c.cc, c.content].join(' ');
+          })
+          .join(' ');
+      },
+    },
+    {
+      label: '核对记录',
+      text: function (q) {
+        return (q.checks || [])
+          .map(function (c) {
+            return [c.date, c.withWho, c.result, c.diff, c.note].join(' ');
+          })
+          .join(' ');
+      },
+    },
+    {
+      label: '口径变更',
+      text: function (q) {
+        return (q.caliberChanges || [])
+          .map(function (c) {
+            return [c.date, c.from, c.to, c.reason, c.by].join(' ');
+          })
+          .join(' ');
+      },
+    },
+  ];
+
+  /** 关键词按空格拆分，多个关键词要求全部命中（AND） */
+  function keywords() {
+    return String(filter.keyword || '')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(function (k) {
+        return !!k;
+      });
+  }
+
+  function keywordHit(q) {
+    var kws = keywords();
+    if (!kws.length) return true;
+    var all = SEARCH_PARTS.map(function (p) {
+      return String(p.text(q) || '');
+    })
+      .join(' ')
+      .toLowerCase();
+    return kws.every(function (k) {
+      return all.indexOf(k) >= 0;
+    });
+  }
+
+  /** 命中了哪些分段，用于在卡片上提示「命中：指标口径」 */
+  function hitParts(q) {
+    var kws = keywords();
+    if (!kws.length) return [];
+    var hits = [];
+    SEARCH_PARTS.forEach(function (p) {
+      var hay = String(p.text(q) || '').toLowerCase();
+      for (var i = 0; i < kws.length; i++) {
+        if (hay.indexOf(kws[i]) >= 0) {
+          hits.push(p.label);
+          return;
+        }
+      }
+    });
+    return hits;
+  }
+
   /** 当前筛选条件下是否保留这张取数单 */
   function matchQuery(q) {
     if (filter.status !== 'all' && q.status !== filter.status) return false;
     if (filter.priority !== 'all' && q.priority !== filter.priority) return false;
+    if (filter.year !== 'all' && yearOf(q) !== filter.year) return false;
 
     var start = rangeStart(filter.range);
     if (start) {
@@ -116,14 +240,7 @@
       if (!d || d < start) return false;
     }
 
-    if (filter.keyword) {
-      var kw = filter.keyword.toLowerCase();
-      var hay = [q.code, q.title, q.requester, q.pm, q.owner, q.executor, q.note]
-        .join(' ')
-        .toLowerCase();
-      if (hay.indexOf(kw) < 0) return false;
-    }
-    return true;
+    return keywordHit(q);
   }
 
   /** 列表排序：需求日期倒序，同日按编号倒序 */
@@ -142,6 +259,7 @@
       filter.status !== 'all' ||
       filter.priority !== 'all' ||
       filter.range !== 'all' ||
+      filter.year !== 'all' ||
       !!filter.keyword
     );
   }
@@ -150,6 +268,7 @@
     filter.status = 'all';
     filter.priority = 'all';
     filter.range = 'all';
+    filter.year = 'all';
     filter.keyword = '';
   }
 
@@ -1345,6 +1464,8 @@
       var pe = fPeriodEnd.value;
       if (ps && pe && pe < ps) {
         setErr('数据周期结束日期不能早于开始日期');
+        // 这两个字段默认折叠在「更多」里，报错时自动展开，免得用户找不到红字对应的输入框
+        setMore(true);
         if (!silent) fPeriodEnd.focus();
         return false;
       }
@@ -1421,31 +1542,69 @@
       },
     }, [isEdit ? '保存取数单' : '创建取数单']);
 
-    /* ---- 面板组装 ---- */
+    /* ---- 面板组装 ----
+       录入要「小而美」：默认只露「取数内容 / 需求方 / 需求日期 / 状态」四项
+       （编号是自动生成的，不算录入负担）；其余字段收进「更多」，需要时再展开。
+       老数据里的字段一个都不删，只是默认折叠。 */
+    var moreBox = U.el('div', { class: 'space-y-4 hidden', dataset: { role: 'query-more' } }, [
+      U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-3' }, [
+        field('对接产品经理', fPm),
+        field('数据侧对接人', fOwner),
+        field('取数执行人', fExecutor),
+      ]),
+      U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-3' }, [
+        field('优先级', fPriority),
+        field('交付期限', fDueDate.el),
+        field('数据周期起', fPeriodStart.el),
+      ]),
+      U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-2' }, [
+        field('数据周期止', fPeriodEnd.el),
+        field('备注', fNote),
+      ]),
+    ]);
+
+    /** 「更多」里已经填了值的项数，用来做按钮上的提示 */
+    function filledExtras() {
+      var n = 0;
+      [fPm, fOwner, fExecutor, fNote].forEach(function (el) {
+        if (String(el.value || '').trim()) n++;
+      });
+      if (fDueDate.value) n++;
+      if (fPeriodStart.value || fPeriodEnd.value) n++;
+      return n;
+    }
+
+    var moreOpen = false;
+    var moreBtn = U.el('button', {
+      type: 'button',
+      class: 'btn btn-ghost w-full border-dashed text-[11.5px]',
+      onclick: function () {
+        setMore(!moreOpen);
+      },
+    }, ['']);
+
+    function setMore(open) {
+      moreOpen = !!open;
+      moreBox.classList.toggle('hidden', !moreOpen);
+      var n = filledExtras();
+      moreBtn.textContent = moreOpen
+        ? '收起更多'
+        : '展开更多（产品 / 执行人 / 优先级 / 期限 / 数据周期 / 备注）' + (n ? ' · 已填 ' + n + ' 项' : '');
+    }
+    setMore(false);
+
     var basicPanel = U.el('div', { class: 'space-y-4' }, [
       U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-3' }, [
         field('取数编号', fCode.el, '点击选择日期，编号自动重新生成（QS + 日期 + 当日序号）'),
         field('取数内容 *', fTitle),
-        field('优先级', fPriority),
-      ]),
-      U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-3' }, [
-        field('业务需求方', fRequester),
-        field('对接产品经理', fPm),
-        field('数据侧对接人', fOwner),
-      ]),
-      U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-2' }, [
-        field('取数执行人', fExecutor),
         field('当前状态', fStatus, '标准流程：待评估 → 口径已确认 → 开发中 → 已交付 → 已核对归档'),
       ]),
       U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-2' }, [
+        field('业务需求方', fRequester),
         field('需求日期', fRequestDate.el),
-        field('交付期限', fDueDate.el),
       ]),
-      U.el('div', { class: 'grid grid-cols-1 gap-4 sm:grid-cols-2' }, [
-        field('数据周期起', fPeriodStart.el),
-        field('数据周期止', fPeriodEnd.el),
-      ]),
-      field('备注', fNote),
+      moreBtn,
+      moreBox,
     ]);
 
     var sqlPanel = U.el('div', { class: 'space-y-4' }, [
@@ -1508,7 +1667,7 @@
 
     var m = UI.modal({
       title: isEdit ? '编辑取数单' : '新建取数单',
-      subtitle: '取数内容与口径必填 · 编号自动生成',
+      subtitle: '只需填取数内容 · 编号自动生成 · 其余字段按需在「更多」里展开',
       width: 'max-w-3xl',
       body: body,
       footer: [
@@ -1558,6 +1717,202 @@
       },
       true
     );
+  }
+
+  /* ---------------- 导出（.xlsx） ---------------- */
+
+  /**
+   * 把一批取数单拆成 6 张工作表：
+   * 台账总表一行一单，其余 5 张按子记录逐条展开，便于事后按列倒查。
+   * @param {Array} list 已筛选好的取数单
+   */
+  function buildSheets(list) {
+    var main = {
+      name: '取数台账',
+      header: [
+        '编号', '取数内容', '状态', '优先级', '需求方', '对接产品', '数据侧对接人', '执行人',
+        '需求日期', '交付期限', '数据周期起', '数据周期止',
+        '指标数', '沟通数', '核对数', '变更数', '备注',
+      ],
+      widths: [16, 34, 12, 10, 18, 16, 16, 14, 12, 12, 12, 12, 8, 8, 8, 8, 32],
+      wrap: [16],
+      rows: list.map(function (q) {
+        return [
+          q.code || '',
+          q.title || '',
+          statusOf(q.status).label,
+          priorityOf(q.priority).label,
+          q.requester || '',
+          q.pm || '',
+          q.owner || '',
+          q.executor || '',
+          q.requestDate || '',
+          q.dueDate || '',
+          q.periodStart || '',
+          q.periodEnd || '',
+          (q.metrics || []).length,
+          (q.channels || []).length,
+          (q.checks || []).length,
+          (q.caliberChanges || []).length,
+          q.note || '',
+        ];
+      }),
+    };
+
+    var metricRows = [];
+    var channelRows = [];
+    var checkRows = [];
+    var caliberRows = [];
+    list.forEach(function (q) {
+      var code = q.code || '';
+      var title = q.title || '';
+      (q.metrics || []).forEach(function (m) {
+        metricRows.push([
+          code, title, m.name || '', m.definition || '', m.dims || '',
+          m.filters || '', m.confirmedBy || '', m.confirmedAt || '',
+        ]);
+      });
+      (q.channels || []).forEach(function (c) {
+        channelRows.push([
+          code, title, c.date || '', channelTypeOf(c.type).label, c.subject || '',
+          c.from || '', c.to || '', c.cc || '', c.content || '',
+        ]);
+      });
+      (q.checks || []).forEach(function (c) {
+        checkRows.push([
+          code, title, c.date || '', c.withWho || '', c.result || '', c.diff || '', c.note || '',
+        ]);
+      });
+      (q.caliberChanges || []).forEach(function (c) {
+        caliberRows.push([
+          code, title, c.date || '', c.from || '', c.to || '', c.reason || '', c.by || '',
+        ]);
+      });
+    });
+
+    var sqlSheet = {
+      name: 'SQL 与结果',
+      header: [
+        '编号', '取数内容', '执行环境', '执行日期', '结果行数',
+        '脚本存放路径', '涉及表', '结果文件路径', '结果摘要', '取数 SQL',
+      ],
+      widths: [16, 30, 10, 12, 10, 30, 26, 30, 36, 60],
+      wrap: [8, 9],
+      rows: list.map(function (q) {
+        return [
+          q.code || '',
+          q.title || '',
+          q.sqlEnv || '',
+          q.executedAt || '',
+          Number(q.rowCount) || 0,
+          q.sqlPath || '',
+          q.sqlTables || '',
+          q.resultPath || '',
+          q.resultSummary || '',
+          q.sqlText || '',
+        ];
+      }),
+    };
+
+    return [
+      main,
+      {
+        name: '指标口径',
+        header: ['编号', '取数内容', '指标名称', '口径定义', '统计维度', '过滤条件', '口径确认人', '确认日期'],
+        widths: [16, 30, 24, 44, 24, 30, 16, 12],
+        wrap: [3, 5],
+        rows: metricRows,
+      },
+      sqlSheet,
+      {
+        name: '沟通留痕',
+        header: ['编号', '取数内容', '沟通日期', '类型', '主题', '发起 / 发件', '对接 / 收件', '抄送', '内容摘要'],
+        widths: [16, 30, 12, 10, 36, 18, 18, 14, 44],
+        wrap: [8],
+        rows: channelRows,
+      },
+      {
+        name: '核对记录',
+        header: ['编号', '取数内容', '核对日期', '核对对象', '核对结论', '差异说明', '备注'],
+        widths: [16, 30, 12, 18, 30, 34, 30],
+        wrap: [5, 6],
+        rows: checkRows,
+      },
+      {
+        name: '口径变更',
+        header: ['编号', '取数内容', '变更日期', '变更前口径', '变更后口径', '变更原因', '变更人'],
+        widths: [16, 30, 12, 34, 34, 34, 16],
+        wrap: [3, 4, 5],
+        rows: caliberRows,
+      },
+    ];
+  }
+
+  /** 指定年份（'all' = 全部年份）的取数单 */
+  function queriesOfYear(year) {
+    return allQueries()
+      .filter(function (q) {
+        return year === 'all' || yearOf(q) === year;
+      })
+      .sort(cmpQueryDesc);
+  }
+
+  function exportYear(year) {
+    var list = queriesOfYear(year);
+    var label = year === 'all' ? '全部年份' : year + '年';
+    var ok = global.OpsDesk.Xlsx.download('OpsDesk-取数台账-' + label + '.xlsx', buildSheets(list));
+    U.toast(ok ? '已导出 ' + label + '共 ' + list.length + ' 张取数单' : '导出失败，请重试', ok ? 'success' : 'error');
+    return ok;
+  }
+
+  function openExportDialog() {
+    var list = years();
+    var todayYear = U.today().slice(0, 4);
+    var initial =
+      filter.year !== 'all'
+        ? filter.year
+        : list.indexOf(todayYear) >= 0
+        ? todayYear
+        : 'all';
+
+    var sel = U.el('select', { class: 'input' });
+    sel.appendChild(U.el('option', { value: 'all', text: '全部年份', selected: initial === 'all' }));
+    list.forEach(function (y) {
+      sel.appendChild(U.el('option', { value: y, text: y + ' 年', selected: y === initial }));
+    });
+
+    var countEl = U.el('div', { class: 'hint' });
+    function refresh() {
+      var n = queriesOfYear(sel.value).length;
+      countEl.textContent =
+        '将导出 ' + n + ' 张取数单，拆成 6 张工作表：取数台账 / 指标口径 / SQL 与结果 / 沟通留痕 / 核对记录 / 口径变更';
+    }
+    sel.addEventListener('change', refresh);
+    refresh();
+
+    var m = UI.modal({
+      title: '导出取数台账',
+      subtitle: '生成 .xlsx，Excel / WPS 可直接打开，表头已带筛选器',
+      width: 'max-w-md',
+      body: U.el('div', { class: 'space-y-3' }, [field('导出范围', sel), countEl]),
+      footer: [
+        U.el('button', {
+          class: 'btn btn-lg',
+          onclick: function () {
+            m.close();
+          },
+        }, ['取消']),
+        U.el('button', {
+          class: 'btn btn-primary btn-lg',
+          onclick: function () {
+            var year = sel.value;
+            m.close();
+            exportYear(year);
+          },
+        }, ['导出 Excel']),
+      ],
+    });
+    return m;
   }
 
   /* ---------------- 视图渲染 ---------------- */
@@ -1652,6 +2007,9 @@
       query.dueDate < U.today() &&
       ['checked', 'cancelled'].indexOf(query.status) < 0;
 
+    // 全文搜索时告诉用户「这条是命中了哪一部分」，倒查时不用逐段翻
+    var hits = hitParts(query);
+
     /* ---- 头部 ---- */
     card.appendChild(
       U.el('div', {
@@ -1673,6 +2031,14 @@
               class: 'badge',
               style: { background: U.alpha('#f87171', 0.16), color: '#f87171' },
               text: '已超期',
+            })
+          : null,
+        hits.length
+          ? U.el('span', {
+              class: 'badge',
+              style: { background: U.alpha('#38bdf8', 0.16), color: '#38bdf8' },
+              title: '搜索关键词命中的位置',
+              text: '命中：' + hits.join(' / '),
             })
           : null,
         U.el('span', {
@@ -1918,20 +2284,43 @@
     });
     toolbar.appendChild(rangeSel);
 
-    toolbar.appendChild(
-      U.el('input', {
-        class: 'input h-[30px] w-[200px] py-0 text-[12px]',
-        type: 'search',
-        placeholder: '搜索编号 / 内容 / 需求方…',
-        value: filter.keyword,
-        oninput: U.debounce(function (e) {
-          filter.keyword = e.target.value.trim();
-          global.OpsDesk.App.render();
-        }, 220),
-      })
-    );
+    var yearSel = U.el('select', {
+      class: 'input h-[30px] w-auto py-0 text-[12px]',
+      onchange: function (e) {
+        filter.year = e.target.value;
+        global.OpsDesk.App.render();
+      },
+    });
+    yearSel.appendChild(U.el('option', { value: 'all', text: '全部年份', selected: filter.year === 'all' }));
+    years().forEach(function (y) {
+      yearSel.appendChild(U.el('option', { value: y, text: y + ' 年', selected: filter.year === y }));
+    });
+    toolbar.appendChild(yearSel);
+
+    var kwInput = U.el('input', {
+      class: 'input h-[30px] w-[240px] py-0 text-[12px]',
+      type: 'search',
+      placeholder: '全文搜索：编号 / 内容 / 需求方 / 口径 / SQL / 表名 / 邮件…',
+      value: filter.keyword,
+      oninput: U.debounce(function (e) {
+        filter.keyword = e.target.value.trim();
+        // 整页重绘会把输入框换掉，渲染完要把光标放回去
+        focusKeyword = true;
+        global.OpsDesk.App.render();
+      }, 220),
+    });
+    toolbar.appendChild(kwInput);
 
     toolbar.appendChild(U.el('div', { class: 'flex-1' }));
+    toolbar.appendChild(
+      U.el('button', {
+        class: 'btn',
+        title: '按年度导出全部取数记录（Excel）',
+        onclick: function () {
+          openExportDialog();
+        },
+      }, ['⇩ 导出'])
+    );
     toolbar.appendChild(
       U.el('button', {
         class: 'btn btn-primary',
@@ -2070,6 +2459,18 @@
         ]),
       ])
     );
+
+    // 搜索框被整页重绘换掉了：把光标放回末尾，输入才不会被腰斩
+    if (focusKeyword) {
+      focusKeyword = false;
+      kwInput.focus();
+      try {
+        var kwVal = kwInput.value;
+        kwInput.setSelectionRange(kwVal.length, kwVal.length);
+      } catch (e) {
+        /* 部分环境不支持 setSelectionRange，忽略即可 */
+      }
+    }
   }
 
   global.OpsDesk = global.OpsDesk || {};
@@ -2091,5 +2492,15 @@
     removeQuery: removeQuery,
     nextCode: nextCode,
     filter: filter,
+    /** 全文检索命中的分段标签 */
+    hitParts: hitParts,
+    /** 数据里出现过的年份（倒序） */
+    years: years,
+    /** 指定年份的取数单（'all' = 全部） */
+    queriesOfYear: queriesOfYear,
+    /** 把一批取数单拆成 6 张工作表 */
+    buildSheets: buildSheets,
+    exportYear: exportYear,
+    openExportDialog: openExportDialog,
   };
 })(window);

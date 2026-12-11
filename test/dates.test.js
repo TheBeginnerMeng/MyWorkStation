@@ -310,6 +310,33 @@ test('时间轴：看历史日期时不画「当前时刻」红线', async () =>
   const env = await createSeededEnv();
   try {
     freezeClock(env, '2026-12-01T10:00:00');
+
+    // 演示数据是按「真实今天」生成的，冻结到别的日期后那几天没有任务，
+    // 时间轴压根不会渲染 —— 断言就成了空转。
+    // 这里给「冻结的今天」和「前一天」各补一条任务，保证被测的确实是红线画不画。
+    const today = env.Utils.today();
+    const prev = env.Utils.ymd(env.Utils.addDays(env.Utils.parseYmd(today), -1));
+    env.Store.mutate((s) => {
+      [
+        { id: 'tsk_nowline_today', date: today },
+        { id: 'tsk_nowline_prev', date: prev },
+      ].forEach((x) => {
+        s.tasks.push({
+          id: x.id,
+          title: '红线验证任务',
+          project: s.projects[0] ? s.projects[0].id : '',
+          date: x.date,
+          startTime: '09:00',
+          endTime: '11:00',
+          status: 'todo',
+          priority: 'P2',
+          note: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      });
+    });
+
     env.OpsDesk.App.go('tasks');
 
     const nowLineSel = '#view-root .pointer-events-none.absolute.z-20';
@@ -322,7 +349,7 @@ test('时间轴：看历史日期时不画「当前时刻」红线', async () =>
     assert.strictEqual(
       env.document.querySelectorAll(nowLineSel).length,
       0,
-      '看历史日期时不应出现今天的时刻红线'
+      '看历史日期时不应出现今天的时刻红线（该日期有任务，时间轴确实渲染了）'
     );
   } finally {
     env.cleanup();

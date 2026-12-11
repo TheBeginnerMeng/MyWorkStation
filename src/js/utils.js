@@ -12,7 +12,7 @@
      - 打包脚本 tools/pack.py 从这里读版本号，
        生成「OpsDesk-v19-便携包-麒麟ARM-YYYYMMDD.zip」
      改版本只需要改这一行。 */
-  U.APP_VERSION = 'v20';
+  U.APP_VERSION = 'v21';
 
   /* ---------------- DOM ---------------- */
 
